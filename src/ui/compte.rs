@@ -111,30 +111,59 @@ pub fn afficher(
     utilisateur: &Utilisateur,
     state: &mut CompteState,
 ) {
-    let largeur_conteneur = ui.available_width().min(880.0);
+    let dispo = ui.available_width();
+    let ecart = 16.0_f32;
+    let seuil = 900.0_f32;
 
-    ui.allocate_ui_with_layout(
-        egui::vec2(largeur_conteneur, 0.0),
-        egui::Layout::top_down(egui::Align::LEFT),
-        |ui| {
-            ui.set_width(largeur_conteneur);
+    if dispo < seuil {
+        carte_profil(ui, db, utilisateur, state);
+        ui.add_space(ecart);
+        carte_mot_de_passe(ui, db, utilisateur, state);
+        ui.add_space(ecart);
+        carte_horaires(ui, db, state);
+        ui.add_space(ecart);
+        carte_whatsapp(ui, db, utilisateur, state);
+        ui.add_space(ecart);
+        carte_base_de_donnees(ui, db, state);
+        ui.add_space(ecart);
+    } else {
+        let largeur_col = ((dispo - ecart) / 2.0).max(400.0);
 
-            carte_profil(ui, db, utilisateur, state);
-            ui.add_space(16.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
 
-            carte_mot_de_passe(ui, db, utilisateur, state);
-            ui.add_space(16.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(largeur_col, 0.0),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    ui.set_width(largeur_col);
+                    ui.set_max_width(largeur_col);
 
-            carte_horaires(ui, db, state);
-            ui.add_space(16.0);
+                    carte_profil(ui, db, utilisateur, state);
+                    ui.add_space(ecart);
+                    carte_mot_de_passe(ui, db, utilisateur, state);
+                    ui.add_space(ecart);
+                    carte_base_de_donnees(ui, db, state);
+                },
+            );
 
-            carte_whatsapp(ui, db, utilisateur, state);
-            ui.add_space(16.0);
+            ui.add_space(ecart);
 
-            carte_base_de_donnees(ui, db, state);
-            ui.add_space(16.0);
-        },
-    );
+            ui.allocate_ui_with_layout(
+                egui::vec2(largeur_col, 0.0),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    ui.set_width(largeur_col);
+                    ui.set_max_width(largeur_col);
+
+                    carte_horaires(ui, db, state);
+                    ui.add_space(ecart);
+                    carte_whatsapp(ui, db, utilisateur, state);
+                },
+            );
+        });
+        ui.add_space(ecart);
+    }
 }
 
 fn entete_carte(ui: &mut egui::Ui, titre: &str, sous_titre: Option<&str>) {
@@ -146,10 +175,13 @@ fn entete_carte(ui: &mut egui::Ui, titre: &str, sous_titre: Option<&str>) {
     );
     if let Some(st) = sous_titre {
         ui.add_space(2.0);
-        ui.label(
-            egui::RichText::new(st)
-                .size(11.5)
-                .color(theme::TEXTE_SECONDAIRE),
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(st)
+                    .size(11.5)
+                    .color(theme::TEXTE_SECONDAIRE),
+            )
+            .wrap(),
         );
     }
     ui.add_space(10.0);
@@ -164,9 +196,11 @@ fn carte_profil(
     state: &mut CompteState,
 ) {
     theme::carte(ui, |ui| {
-        ui.set_width(ui.available_width());
+        let dispo = ui.available_width();
+        ui.set_width(dispo);
+        ui.set_max_width(dispo);
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(
                 egui::RichText::new("Profil du compte")
                     .size(15.0)
@@ -176,7 +210,7 @@ fn carte_profil(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 theme::badge(
                     ui,
-                    &format!("Identifiant actif : {}", utilisateur.nom_utilisateur),
+                    &format!("Identifiant : {}", utilisateur.nom_utilisateur),
                     theme::SELECTION_JOUR,
                     theme::PRIMAIRE,
                 );
@@ -187,12 +221,17 @@ fn carte_profil(
         ui.add_space(12.0);
 
         let mut enter_profil = false;
-        let dispo = ui.available_width();
 
-        if dispo >= 520.0 {
-            let largeur = (dispo - 14.0) / 2.0;
+        if dispo >= 360.0 {
+            let ecart_champs = 12.0_f32;
+            let largeur_col = ((dispo - ecart_champs) / 2.0).max(120.0);
+            let largeur_input = (largeur_col - 22.0).max(80.0);
+
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+
                 ui.vertical(|ui| {
+                    ui.set_width(largeur_col);
                     ui.label(
                         egui::RichText::new("Nom complet")
                             .size(12.0)
@@ -203,17 +242,18 @@ fn carte_profil(
                     let reponse = ui.add(
                         egui::TextEdit::singleline(&mut state.nom_complet)
                             .id(egui::Id::new("compte_nom_complet"))
-                            .desired_width(largeur)
-                            .margin(egui::vec2(12.0, 9.0)),
+                            .desired_width(largeur_input)
+                            .margin(egui::vec2(10.0, 9.0)),
                     );
                     if reponse.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         ui.memory_mut(|m| m.request_focus(egui::Id::new("compte_nom_utilisateur")));
                     }
                 });
 
-                ui.add_space(14.0);
+                ui.add_space(ecart_champs);
 
                 ui.vertical(|ui| {
+                    ui.set_width(largeur_col);
                     ui.label(
                         egui::RichText::new("Nom d'utilisateur")
                             .size(12.0)
@@ -224,8 +264,8 @@ fn carte_profil(
                     let reponse = ui.add(
                         egui::TextEdit::singleline(&mut state.nom_utilisateur)
                             .id(egui::Id::new("compte_nom_utilisateur"))
-                            .desired_width(largeur)
-                            .margin(egui::vec2(12.0, 9.0)),
+                            .desired_width(largeur_input)
+                            .margin(egui::vec2(10.0, 9.0)),
                     );
                     if reponse.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         enter_profil = true;
@@ -233,6 +273,7 @@ fn carte_profil(
                 });
             });
         } else {
+            let largeur_input = (dispo - 22.0).max(80.0);
             ui.label(
                 egui::RichText::new("Nom complet")
                     .size(12.0)
@@ -243,8 +284,8 @@ fn carte_profil(
             let r1 = ui.add(
                 egui::TextEdit::singleline(&mut state.nom_complet)
                     .id(egui::Id::new("compte_nom_complet"))
-                    .desired_width(dispo)
-                    .margin(egui::vec2(12.0, 9.0)),
+                    .desired_width(largeur_input)
+                    .margin(egui::vec2(10.0, 9.0)),
             );
             if r1.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 ui.memory_mut(|m| m.request_focus(egui::Id::new("compte_nom_utilisateur")));
@@ -260,8 +301,8 @@ fn carte_profil(
             let r2 = ui.add(
                 egui::TextEdit::singleline(&mut state.nom_utilisateur)
                     .id(egui::Id::new("compte_nom_utilisateur"))
-                    .desired_width(dispo)
-                    .margin(egui::vec2(12.0, 9.0)),
+                    .desired_width(largeur_input)
+                    .margin(egui::vec2(10.0, 9.0)),
             );
             if r2.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 enter_profil = true;
@@ -325,16 +366,23 @@ fn carte_mot_de_passe(
     state: &mut CompteState,
 ) {
     theme::carte(ui, |ui| {
-        ui.set_width(ui.available_width());
+        let dispo = ui.available_width();
+        ui.set_width(dispo);
+        ui.set_max_width(dispo);
         entete_carte(ui, "Changer le mot de passe", None);
 
-        let dispo = ui.available_width();
         let mut valider = false;
 
-        if dispo >= 520.0 {
-            let largeur = (dispo - 14.0) / 2.0;
+        if dispo >= 360.0 {
+            let ecart_champs = 12.0_f32;
+            let largeur_col = ((dispo - ecart_champs) / 2.0).max(120.0);
+            let largeur_input = (largeur_col - 22.0).max(80.0);
+
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+
                 ui.vertical(|ui| {
+                    ui.set_width(largeur_col);
                     ui.label(
                         egui::RichText::new("Nouveau mot de passe")
                             .size(12.0)
@@ -347,19 +395,20 @@ fn carte_mot_de_passe(
                             .id(egui::Id::new("compte_nouveau_mdp"))
                             .hint_text("8 caractères minimum")
                             .password(false)
-                            .desired_width(largeur)
-                            .margin(egui::vec2(12.0, 9.0)),
+                            .desired_width(largeur_input)
+                            .margin(egui::vec2(10.0, 9.0)),
                     );
                     if reponse.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         ui.memory_mut(|m| m.request_focus(egui::Id::new("compte_confirmation")));
                     }
                 });
 
-                ui.add_space(14.0);
+                ui.add_space(ecart_champs);
 
                 ui.vertical(|ui| {
+                    ui.set_width(largeur_col);
                     ui.label(
-                        egui::RichText::new("Confirmer le nouveau mot de passe")
+                        egui::RichText::new("Confirmer le mot de passe")
                             .size(12.0)
                             .color(theme::TEXTE_SECONDAIRE)
                             .strong(),
@@ -370,8 +419,8 @@ fn carte_mot_de_passe(
                             .id(egui::Id::new("compte_confirmation"))
                             .hint_text("Répéter le mot de passe")
                             .password(false)
-                            .desired_width(largeur)
-                            .margin(egui::vec2(12.0, 9.0)),
+                            .desired_width(largeur_input)
+                            .margin(egui::vec2(10.0, 9.0)),
                     );
                     if reponse.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         valider = true;
@@ -379,6 +428,7 @@ fn carte_mot_de_passe(
                 });
             });
         } else {
+            let largeur_input = (dispo - 22.0).max(80.0);
             ui.label(
                 egui::RichText::new("Nouveau mot de passe")
                     .size(12.0)
@@ -391,15 +441,15 @@ fn carte_mot_de_passe(
                     .id(egui::Id::new("compte_nouveau_mdp"))
                     .hint_text("8 caractères minimum")
                     .password(false)
-                    .desired_width(dispo)
-                    .margin(egui::vec2(12.0, 9.0)),
+                    .desired_width(largeur_input)
+                    .margin(egui::vec2(10.0, 9.0)),
             );
             if r1.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 ui.memory_mut(|m| m.request_focus(egui::Id::new("compte_confirmation")));
             }
             ui.add_space(10.0);
             ui.label(
-                egui::RichText::new("Confirmer le nouveau mot de passe")
+                egui::RichText::new("Confirmer le mot de passe")
                     .size(12.0)
                     .color(theme::TEXTE_SECONDAIRE)
                     .strong(),
@@ -410,8 +460,8 @@ fn carte_mot_de_passe(
                     .id(egui::Id::new("compte_confirmation"))
                     .hint_text("Répéter le mot de passe")
                     .password(false)
-                    .desired_width(dispo)
-                    .margin(egui::vec2(12.0, 9.0)),
+                    .desired_width(largeur_input)
+                    .margin(egui::vec2(10.0, 9.0)),
             );
             if r2.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 valider = true;
@@ -432,7 +482,9 @@ fn carte_mot_de_passe(
 
 fn carte_horaires(ui: &mut egui::Ui, db: &Database, state: &mut CompteState) {
     theme::carte(ui, |ui| {
-        ui.set_width(ui.available_width());
+        let dispo = ui.available_width();
+        ui.set_width(dispo);
+        ui.set_max_width(dispo);
         entete_carte(
             ui,
             "Horaires de référence",
@@ -441,8 +493,7 @@ fn carte_horaires(ui: &mut egui::Ui, db: &Database, state: &mut CompteState) {
             ),
         );
 
-        let dispo = ui.available_width();
-        if dispo >= 560.0 {
+        if dispo >= 640.0 {
             ui.columns(2, |cols| {
                 bloc_horaire_ref(
                     &mut cols[0],
@@ -562,7 +613,7 @@ fn bloc_horaire_ref(
                 );
                 ui.add_space(4.0);
                 champ_heure_ref(ui, id_arr, arr_h, arr_m, hint_arr_h, hint_arr_m);
-                ui.add_space(16.0);
+                ui.add_space(18.0);
                 ui.label(
                     egui::RichText::new("Sortie")
                         .size(12.0)
@@ -582,7 +633,9 @@ fn carte_whatsapp(
     state: &mut CompteState,
 ) {
     theme::carte(ui, |ui| {
-        ui.set_width(ui.available_width());
+        let dispo = ui.available_width();
+        ui.set_width(dispo);
+        ui.set_max_width(dispo);
         entete_carte(
             ui,
             "Envoi du bilan (WhatsApp)",
@@ -590,33 +643,36 @@ fn carte_whatsapp(
         );
 
         let mut sauvegarder_whatsapp = false;
+        let largeur_numero = (dispo - 22.0).max(160.0);
+
+        ui.label(
+            egui::RichText::new("Numéro WhatsApp")
+                .size(12.0)
+                .color(theme::TEXTE_SECONDAIRE)
+                .strong(),
+        );
+        ui.add_space(4.0);
+        let reponse = ui.add(
+            egui::TextEdit::singleline(&mut state.whatsapp_numero)
+                .id(egui::Id::new("compte_whatsapp_numero"))
+                .hint_text("+261 34 00 000 00")
+                .desired_width(largeur_numero)
+                .margin(egui::vec2(10.0, 9.0)),
+        );
+        if reponse.changed() {
+            sauvegarder_whatsapp = true;
+        }
+        if reponse.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            sauvegarder_whatsapp = true;
+        }
+
+        if sauvegarder_whatsapp {
+            let _ = db.set_parametre("WhatsappDestinataire", state.whatsapp_numero.trim());
+        }
+
+        ui.add_space(12.0);
 
         ui.horizontal_wrapped(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new("Numéro WhatsApp")
-                        .size(12.0)
-                        .color(theme::TEXTE_SECONDAIRE)
-                        .strong(),
-                );
-                ui.add_space(4.0);
-                let reponse = ui.add(
-                    egui::TextEdit::singleline(&mut state.whatsapp_numero)
-                        .id(egui::Id::new("compte_whatsapp_numero"))
-                        .hint_text("+261 34 00 000 00")
-                        .desired_width(260.0)
-                        .margin(egui::vec2(12.0, 8.0)),
-                );
-                if reponse.changed() {
-                    sauvegarder_whatsapp = true;
-                }
-                if reponse.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    sauvegarder_whatsapp = true;
-                }
-            });
-
-            ui.add_space(14.0);
-
             ui.vertical(|ui| {
                 ui.label(
                     egui::RichText::new("Mois du bilan")
@@ -631,12 +687,12 @@ fn carte_whatsapp(
                 ];
                 let mois_label = mois_fr[(state.mois_bilan.saturating_sub(1) as usize).min(11)];
                 ui.allocate_ui_with_layout(
-                    egui::vec2(150.0, 34.0),
+                    egui::vec2(160.0, 34.0),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         egui::ComboBox::from_id_source("compte_mois_bilan")
                             .selected_text(mois_label)
-                            .width(146.0)
+                            .width(156.0)
                             .show_ui(ui, |ui| {
                                 for (idx, nom_m) in mois_fr.iter().enumerate() {
                                     ui.selectable_value(
@@ -650,7 +706,7 @@ fn carte_whatsapp(
                 );
             });
 
-            ui.add_space(14.0);
+            ui.add_space(16.0);
 
             ui.vertical(|ui| {
                 ui.label(
@@ -703,10 +759,6 @@ fn carte_whatsapp(
             });
         });
 
-        if sauvegarder_whatsapp {
-            let _ = db.set_parametre("WhatsappDestinataire", state.whatsapp_numero.trim());
-        }
-
         ui.add_space(14.0);
 
         let mut ouvrir_excel_clique: Option<String> = None;
@@ -743,7 +795,9 @@ fn carte_whatsapp(
 
 fn carte_base_de_donnees(ui: &mut egui::Ui, db: &Database, state: &mut CompteState) {
     theme::carte(ui, |ui| {
-        ui.set_width(ui.available_width());
+        let dispo = ui.available_width();
+        ui.set_width(dispo);
+        ui.set_max_width(dispo);
         entete_carte(ui, "Base de données", None);
 
         ui.label(
@@ -774,9 +828,20 @@ fn carte_base_de_donnees(ui: &mut egui::Ui, db: &Database, state: &mut CompteSta
 
         ui.add_space(14.0);
 
+        let largeur_btn = if dispo >= 440.0 {
+            ((dispo - 10.0) / 2.0).min(240.0)
+        } else {
+            dispo.min(240.0)
+        };
+
         ui.horizontal_wrapped(|ui| {
-            if theme::bouton_image_texte(ui, "exporter.png", "Exporter la base (.db)", 230.0, 40.0)
-            {
+            if theme::bouton_image_texte(
+                ui,
+                "exporter.png",
+                "Exporter la base (.db)",
+                largeur_btn,
+                40.0,
+            ) {
                 if let Some(chemin) = FileDialog::new()
                     .set_title("Exporter la base de donnees")
                     .add_filter("Base SQLite", &["db"])
@@ -801,8 +866,13 @@ fn carte_base_de_donnees(ui: &mut egui::Ui, db: &Database, state: &mut CompteSta
                 }
             }
             ui.add_space(10.0);
-            if theme::bouton_image_texte(ui, "ajouter.png", "Importer une base (.db)", 230.0, 40.0)
-            {
+            if theme::bouton_image_texte(
+                ui,
+                "ajouter.png",
+                "Importer une base (.db)",
+                largeur_btn,
+                40.0,
+            ) {
                 if let Some(chemin) = FileDialog::new()
                     .set_title("Selectionner une base a importer")
                     .add_filter("Base SQLite", &["db"])
