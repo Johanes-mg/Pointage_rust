@@ -15,10 +15,8 @@ pub fn generer_sel() -> String {
     general_purpose::STANDARD.encode(bytes)
 }
 
-fn hmac_sha256(cle: &[u8], message: &[u8]) -> [u8; 32] {
-    // HMAC accepte toutes les tailles de clé ; l'échec est impossible ici.
-    let mut mac = HmacSha256::new_from_slice(cle)
-        .expect("HMAC-SHA256 accepte toute taille de clé");
+fn hmac_avec_base(base: &HmacSha256, message: &[u8]) -> [u8; 32] {
+    let mut mac = base.clone();
     mac.update(message);
     let digest = mac.finalize().into_bytes();
     let mut resultat = [0u8; 32];
@@ -26,7 +24,6 @@ fn hmac_sha256(cle: &[u8], message: &[u8]) -> [u8; 32] {
     resultat
 }
 
-/// Nouveau format standard PBKDF2-HMAC-SHA256, avec un bloc de sortie de 32 octets.
 pub fn hacher_mot_de_passe(mot_de_passe: &str, sel: &str) -> String {
     let sel_bytes = general_purpose::STANDARD
         .decode(sel)
@@ -35,11 +32,14 @@ pub fn hacher_mot_de_passe(mot_de_passe: &str, sel: &str) -> String {
     let mut entree = sel_bytes;
     entree.extend_from_slice(&1_u32.to_be_bytes());
 
-    let mut u = hmac_sha256(mot_de_passe.as_bytes(), &entree);
+    let base = HmacSha256::new_from_slice(mot_de_passe.as_bytes())
+        .expect("HMAC-SHA256 accepte toute taille de clé");
+
+    let mut u = hmac_avec_base(&base, &entree);
     let mut resultat = u;
 
     for _ in 1..ITERATIONS_PBKDF2 {
-        u = hmac_sha256(mot_de_passe.as_bytes(), &u);
+        u = hmac_avec_base(&base, &u);
         for (octet, nouveau) in resultat.iter_mut().zip(u.iter()) {
             *octet ^= *nouveau;
         }
@@ -52,16 +52,17 @@ pub fn hacher_mot_de_passe(mot_de_passe: &str, sel: &str) -> String {
     )
 }
 
-/// Vérifie les anciens comptes créés par la version précédente de l'application.
-/// Cet ancien algorithme était itératif, mais ne correspondait pas à PBKDF2.
 fn hacher_ancien(mot_de_passe: &str, sel: &str) -> String {
     let sel_bytes = general_purpose::STANDARD
         .decode(sel)
         .unwrap_or_else(|_| sel.as_bytes().to_vec());
 
-    let mut resultat = hmac_sha256(mot_de_passe.as_bytes(), &sel_bytes);
+    let base = HmacSha256::new_from_slice(mot_de_passe.as_bytes())
+        .expect("HMAC-SHA256 accepte toute taille de clé");
+
+    let mut resultat = hmac_avec_base(&base, &sel_bytes);
     for _ in 1..ITERATIONS_LEGACY {
-        resultat = hmac_sha256(mot_de_passe.as_bytes(), &resultat);
+        resultat = hmac_avec_base(&base, &resultat);
     }
     general_purpose::STANDARD.encode(resultat)
 }

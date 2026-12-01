@@ -1,4 +1,4 @@
-use chrono::NaiveDateTime;
+use chrono::{NaiveDateTime, NaiveTime, Timelike};
 
 #[derive(Debug, Clone, Default)]
 #[allow(dead_code)]
@@ -10,6 +10,80 @@ pub struct Utilisateur {
     pub nom_complet: String,
     pub role: String,
     pub date_creation: Option<NaiveDateTime>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HorairesReference {
+    pub matin_arrivee: NaiveTime,
+    pub matin_sortie: NaiveTime,
+    pub aprem_arrivee: NaiveTime,
+    pub aprem_sortie: NaiveTime,
+}
+
+impl Default for HorairesReference {
+    fn default() -> Self {
+        Self {
+            matin_arrivee: NaiveTime::from_hms_opt(8, 0, 0).unwrap(),
+            matin_sortie: NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+            aprem_arrivee: NaiveTime::from_hms_opt(14, 0, 0).unwrap(),
+            aprem_sortie: NaiveTime::from_hms_opt(16, 0, 0).unwrap(),
+        }
+    }
+}
+
+fn decaler_minutes(t: NaiveTime, minutes: i32) -> NaiveTime {
+    let total = (t.num_seconds_from_midnight() as i32 + minutes * 60).clamp(0, 86_399) as u32;
+    NaiveTime::from_num_seconds_from_midnight_opt(total, 0).unwrap_or(t)
+}
+
+impl HorairesReference {
+    pub fn limite_matin_arrivee(&self) -> NaiveTime {
+        decaler_minutes(self.matin_arrivee, 15)
+    }
+
+    pub fn limite_matin_sortie(&self) -> NaiveTime {
+        decaler_minutes(self.matin_sortie, -15)
+    }
+
+    pub fn limite_aprem_arrivee(&self) -> NaiveTime {
+        decaler_minutes(self.aprem_arrivee, 15)
+    }
+
+    pub fn limite_aprem_sortie(&self) -> NaiveTime {
+        decaler_minutes(self.aprem_sortie, -15)
+    }
+
+    pub fn note_matin_arrivee_5(&self, t: NaiveTime) -> f64 {
+        if t <= self.limite_matin_arrivee() {
+            5.0
+        } else {
+            0.0
+        }
+    }
+
+    pub fn note_matin_sortie_5(&self, t: NaiveTime) -> f64 {
+        if t >= self.limite_matin_sortie() {
+            5.0
+        } else {
+            0.0
+        }
+    }
+
+    pub fn note_aprem_arrivee_5(&self, t: NaiveTime) -> f64 {
+        if t <= self.limite_aprem_arrivee() {
+            5.0
+        } else {
+            0.0
+        }
+    }
+
+    pub fn note_aprem_sortie_5(&self, t: NaiveTime) -> f64 {
+        if t >= self.limite_aprem_sortie() {
+            5.0
+        } else {
+            0.0
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]

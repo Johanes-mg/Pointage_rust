@@ -1,16 +1,35 @@
+use crate::models::HorairesReference;
 use crate::theme;
+use chrono::{NaiveTime, Timelike};
 
 pub struct InfosState {
-    _prive: (),
+    pub horaires: HorairesReference,
 }
 
 impl InfosState {
     pub fn new() -> Self {
-        Self { _prive: () }
+        Self {
+            horaires: HorairesReference::default(),
+        }
     }
 }
 
-pub fn afficher(ui: &mut egui::Ui, _state: &mut InfosState) {
+fn fmt_h(t: NaiveTime) -> String {
+    t.format("%Hh%M").to_string()
+}
+
+fn decaler_exemple(t: NaiveTime, minutes: i32) -> NaiveTime {
+    let secs = (t.num_seconds_from_midnight() as i32 + minutes * 60).clamp(0, 86_399) as u32;
+    NaiveTime::from_num_seconds_from_midnight_opt(secs, 0).unwrap_or(t)
+}
+
+pub fn afficher(ui: &mut egui::Ui, state: &mut InfosState) {
+    let h = state.horaires;
+    let lim_m_arr = fmt_h(h.limite_matin_arrivee());
+    let lim_m_sort = fmt_h(h.limite_matin_sortie());
+    let lim_a_arr = fmt_h(h.limite_aprem_arrivee());
+    let lim_a_sort = fmt_h(h.limite_aprem_sortie());
+
     ui.label(
         egui::RichText::new("Barème de notation")
             .size(26.0)
@@ -19,7 +38,7 @@ pub fn afficher(ui: &mut egui::Ui, _state: &mut InfosState) {
     );
     ui.add_space(4.0);
     ui.label(
-        egui::RichText::new("Règles appliquées au calcul du bilan mensuel.")
+        egui::RichText::new("Règles appliquées au calcul du bilan mensuel selon vos horaires de référence.")
             .size(13.5)
             .color(theme::TEXTE_SECONDAIRE),
     );
@@ -35,39 +54,105 @@ pub fn afficher(ui: &mut egui::Ui, _state: &mut InfosState) {
     ui.add_space(4.0);
     paragraphe_doux(
         ui,
-        "Chaque condition est un palier binaire : elle rapporte soit le maximum, soit zéro.",
+        "Règle des 15 minutes : tolérance de +15 min maximum à l'arrivée, et départ autorisé au plus tôt 15 min avant la sortie.",
     );
 
     ui.add_space(28.0);
-    titre_section(ui, "Matinée (10 points)");
+    titre_section(
+        ui,
+        &format!(
+            "Matinée (10 points) - Référence : {} à {}",
+            fmt_h(h.matin_arrivee),
+            fmt_h(h.matin_sortie)
+        ),
+    );
     ui.add_space(10.0);
-    ligne_regle(ui, "+ 5 points", theme::SUCCES, "Arrivée à 08h15 ou avant.");
+    ligne_regle(
+        ui,
+        "+ 5 points",
+        theme::SUCCES,
+        &format!("Arrivée à {} ou avant.", lim_m_arr),
+    );
     ui.add_space(4.0);
-    ligne_regle(ui, "0 point", theme::DANGER, "Arrivée après 08h15.");
+    ligne_regle(
+        ui,
+        "0 point",
+        theme::DANGER,
+        &format!("Arrivée après {}.", lim_m_arr),
+    );
     ui.add_space(6.0);
-    ligne_regle(ui, "+ 5 points", theme::SUCCES, "Départ à 11h45 ou après.");
+    ligne_regle(
+        ui,
+        "+ 5 points",
+        theme::SUCCES,
+        &format!("Départ à {} ou après.", lim_m_sort),
+    );
     ui.add_space(4.0);
-    ligne_regle(ui, "0 point", theme::DANGER, "Départ avant 11h45.");
+    ligne_regle(
+        ui,
+        "0 point",
+        theme::DANGER,
+        &format!("Départ avant {}.", lim_m_sort),
+    );
 
     ui.add_space(28.0);
-    titre_section(ui, "Après-midi (10 points)");
+    titre_section(
+        ui,
+        &format!(
+            "Après-midi (10 points) - Référence : {} à {}",
+            fmt_h(h.aprem_arrivee),
+            fmt_h(h.aprem_sortie)
+        ),
+    );
     ui.add_space(10.0);
-    ligne_regle(ui, "+ 5 points", theme::SUCCES, "Arrivée à 14h15 ou avant.");
+    ligne_regle(
+        ui,
+        "+ 5 points",
+        theme::SUCCES,
+        &format!("Arrivée à {} ou avant.", lim_a_arr),
+    );
     ui.add_space(4.0);
-    ligne_regle(ui, "0 point", theme::DANGER, "Arrivée après 14h15.");
+    ligne_regle(
+        ui,
+        "0 point",
+        theme::DANGER,
+        &format!("Arrivée après {}.", lim_a_arr),
+    );
     ui.add_space(6.0);
-    ligne_regle(ui, "+ 5 points", theme::SUCCES, "Départ à 15h45 ou après.");
+    ligne_regle(
+        ui,
+        "+ 5 points",
+        theme::SUCCES,
+        &format!("Départ à {} ou après.", lim_a_sort),
+    );
     ui.add_space(4.0);
-    ligne_regle(ui, "0 point", theme::DANGER, "Départ avant 15h45.");
+    ligne_regle(
+        ui,
+        "0 point",
+        theme::DANGER,
+        &format!("Départ avant {}.", lim_a_sort),
+    );
+
+    let ex_ok = fmt_h(decaler_exemple(h.matin_arrivee, 5));
+    let ex_tot = fmt_h(decaler_exemple(h.matin_arrivee, -30));
+    let ex_retard = fmt_h(decaler_exemple(h.matin_arrivee, 30));
+    let ex_midi = format!("{} et {}", fmt_h(h.matin_sortie), fmt_h(h.aprem_arrivee));
+    let ex_soir = fmt_h(h.aprem_sortie);
 
     ui.add_space(28.0);
     titre_section(ui, "Exemple");
     ui.add_space(10.0);
-    ligne_horaire(ui, "08h05", "12h00 et 14h00", "16h00", "= 20/20.");
+    ligne_horaire(ui, &ex_ok, &ex_midi, &ex_soir, "= 20/20.");
     ui.add_space(4.0);
-    ligne_horaire(ui, "06h00", "12h00 et 14h00", "16h00", "= 20/20.");
+    ligne_horaire(ui, &ex_tot, &ex_midi, &ex_soir, "= 20/20.");
     ui.add_space(4.0);
-    ligne_horaire(ui, "08h30", "12h00 et 14h00", "16h00", "= 15/20 (arrivée matin hors délai).");
+    ligne_horaire(
+        ui,
+        &ex_retard,
+        &ex_midi,
+        &ex_soir,
+        "= 15/20 (arrivée matin hors délai).",
+    );
 
     ui.add_space(28.0);
     titre_section(ui, "Jours fériés");
@@ -140,7 +225,10 @@ pub fn afficher(ui: &mut egui::Ui, _state: &mut InfosState) {
     ui.add_space(28.0);
     titre_section(ui, "Note du jour (sur 20)");
     ui.add_space(10.0);
-    paragraphe(ui, "Note du jour = note matin + note après-midi, hors périodes fériées et congés.");
+    paragraphe(
+        ui,
+        "Note du jour = note matin + note après-midi, hors périodes fériées et congés.",
+    );
 
     ui.add_space(16.0);
     ligne_seuil(ui, "16 / 20 et plus", theme::SUCCES, "Bien");
@@ -152,7 +240,7 @@ pub fn afficher(ui: &mut egui::Ui, _state: &mut InfosState) {
     ui.add_space(40.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
         ui.label(
-            egui::RichText::new("© Johanes-mg	.")
+            egui::RichText::new("© Johanes-mg")
                 .size(11.0)
                 .color(theme::TEXTE_SECONDAIRE),
         );

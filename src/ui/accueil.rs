@@ -481,20 +481,21 @@ fn bouton_desactive(
     painter.rect_filled(rect, theme::r_md(), theme::FOND);
     painter.rect_stroke(rect, theme::r_md(), egui::Stroke::new(1.0_f32, theme::BORDURE));
 
+    let ppp = ctx.pixels_per_point();
     let mut x = rect.left() + 14.0;
-    if let Some(tex) = theme::image(&ctx, fichier) {
-        let img_size = egui::vec2(20.0, 20.0);
-        let img_rect = egui::Rect::from_min_size(
-            egui::pos2(x, rect.center().y - img_size.y / 2.0),
-            img_size,
+    if let Some(tex) = theme::image_nette(&ctx, fichier, 20.0, 20.0) {
+        let zone = egui::Rect::from_min_size(
+            egui::pos2(x, rect.center().y - 10.0),
+            egui::vec2(20.0, 20.0),
         );
+        let img_rect = theme::rect_image_adapte(zone, &tex, ppp);
         painter.image(
             tex.id(),
             img_rect,
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             egui::Color32::from_white_alpha(100),
         );
-        x += img_size.x + 10.0;
+        x += 20.0 + 10.0;
     }
 
     painter.text(

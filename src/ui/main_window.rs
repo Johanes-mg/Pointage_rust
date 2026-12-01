@@ -18,11 +18,17 @@ pub struct MainWindowState {
     pub notification_ok: bool,
     pub notification_expire: Option<Instant>,
     messages_precedents: HashMap<&'static str, (String, bool)>,
+    dernier_profil_notif_id: u64,
+    dernier_mdp_notif_id: u64,
+    dernier_horaires_notif_id: u64,
     dernier_whatsapp_notif_id: u64,
+    dernier_bdd_notif_id: u64,
 }
 
 impl MainWindowState {
     pub fn new(db: &Database, utilisateur: &Utilisateur) -> Self {
+        let mut infos_state = infos::InfosState::new();
+        infos_state.horaires = db.get_horaires_reference();
         Self {
             page: Page::Accueil,
             page_precedente: None,
@@ -31,12 +37,16 @@ impl MainWindowState {
             pointage: pointage::PointageState::new(),
             bilan: bilan::BilanState::new(),
             compte: compte::CompteState::new(db, utilisateur),
-            infos: infos::InfosState::new(),
+            infos: infos_state,
             notification: String::new(),
             notification_ok: true,
             notification_expire: None,
             messages_precedents: HashMap::new(),
+            dernier_profil_notif_id: 0,
+            dernier_mdp_notif_id: 0,
+            dernier_horaires_notif_id: 0,
             dernier_whatsapp_notif_id: 0,
+            dernier_bdd_notif_id: 0,
         }
     }
 
@@ -57,6 +67,46 @@ impl MainWindowState {
             }
         }
 
+        if self.compte.profil_notif_id != self.dernier_profil_notif_id {
+            self.dernier_profil_notif_id = self.compte.profil_notif_id;
+            if !self.compte.message_profil.is_empty() && !notification_modifiee {
+                self.notification = self.compte.message_profil.clone();
+                self.notification_ok = self.compte.message_profil_ok;
+                self.notification_expire = None;
+                notification_modifiee = true;
+            }
+        }
+
+        if self.compte.mdp_notif_id != self.dernier_mdp_notif_id {
+            self.dernier_mdp_notif_id = self.compte.mdp_notif_id;
+            if !self.compte.message_mdp.is_empty() && !notification_modifiee {
+                self.notification = self.compte.message_mdp.clone();
+                self.notification_ok = self.compte.message_mdp_ok;
+                self.notification_expire = None;
+                notification_modifiee = true;
+            }
+        }
+
+        if self.compte.horaires_notif_id != self.dernier_horaires_notif_id {
+            self.dernier_horaires_notif_id = self.compte.horaires_notif_id;
+            if !self.compte.message_horaires.is_empty() && !notification_modifiee {
+                self.notification = self.compte.message_horaires.clone();
+                self.notification_ok = self.compte.message_horaires_ok;
+                self.notification_expire = None;
+                notification_modifiee = true;
+            }
+        }
+
+        if self.compte.bdd_notif_id != self.dernier_bdd_notif_id {
+            self.dernier_bdd_notif_id = self.compte.bdd_notif_id;
+            if !self.compte.message_bdd.is_empty() && !notification_modifiee {
+                self.notification = self.compte.message_bdd.clone();
+                self.notification_ok = self.compte.message_bdd_ok;
+                self.notification_expire = None;
+                notification_modifiee = true;
+            }
+        }
+
         let messages = [
             ("accueil", self.accueil.message.clone(), self.accueil.message_ok),
             ("personnel", self.personnel.message.clone(), self.personnel.message_ok),
@@ -65,9 +115,6 @@ impl MainWindowState {
                 self.pointage.message_action.clone(),
                 self.pointage.message_action_ok,
             ),
-            ("profil", self.compte.message_profil.clone(), self.compte.message_profil_ok),
-            ("mot_de_passe", self.compte.message_mdp.clone(), self.compte.message_mdp_ok),
-            ("base", self.compte.message_bdd.clone(), self.compte.message_bdd_ok),
         ];
 
         for (cle, texte, ok) in messages {
@@ -86,13 +133,21 @@ impl MainWindowState {
         notification_modifiee
     }
 
-    fn rafraichir_caches(&mut self) {
+    fn rafraichir_caches(&mut self, db: &Database) {
         if self.compte.import_effectue {
             self.personnel.invalider_cache();
             self.pointage.invalider_cache();
             self.bilan.invalider_cache();
+            self.infos.horaires = db.get_horaires_reference();
             self.accueil.message.clear();
             self.compte.import_effectue = false;
+        }
+
+        if self.compte.horaires_modifies {
+            self.pointage.invalider_cache();
+            self.bilan.invalider_cache();
+            self.infos.horaires = db.get_horaires_reference();
+            self.compte.horaires_modifies = false;
         }
 
         let ancienne = self.page_precedente;
@@ -111,6 +166,10 @@ impl MainWindowState {
 
         if actuelle == Page::Bilan && ancienne != Some(Page::Bilan) {
             self.bilan.invalider_cache();
+        }
+
+        if actuelle == Page::Infos && ancienne != Some(Page::Infos) {
+            self.infos.horaires = db.get_horaires_reference();
         }
 
         if ancienne == Some(Page::Pointage) && actuelle != Page::Pointage {
@@ -209,7 +268,7 @@ pub fn afficher(
             });
         });
 
-    state.rafraichir_caches();
+    state.rafraichir_caches(db);
 
     egui::CentralPanel::default()
         .frame(egui::Frame::none().fill(theme::FOND))
@@ -248,6 +307,11 @@ pub fn afficher(
                                 {
                                     utilisateur.nom_complet = nouveau_nom;
                                 }
+                                if let Some(nouveau_user) =
+                                    state.compte.nom_utilisateur_mis_a_jour.take()
+                                {
+                                    utilisateur.nom_utilisateur = nouveau_user;
+                                }
                             }
                             Page::Infos => infos::afficher(ui, &mut state.infos),
                         });
@@ -270,6 +334,7 @@ fn bouton_nav_image(
     hover_fond: egui::Color32,
 ) -> bool {
     let ctx = ui.ctx().clone();
+    let ppp = ctx.pixels_per_point();
 
     let galerie = ui.fonts(|f| {
         f.layout_no_wrap(
@@ -289,11 +354,12 @@ fn bouton_nav_image(
     painter.rect_filled(rect, theme::r_md(), bg);
 
     let mut x = rect.left() + 10.0;
-    if let Some(tex) = theme::image(&ctx, fichier) {
-        let icon_rect = egui::Rect::from_min_size(
+    if let Some(tex) = theme::image_nette(&ctx, fichier, 18.0, 18.0) {
+        let zone = egui::Rect::from_min_size(
             egui::pos2(x, rect.center().y - 9.0),
             egui::vec2(18.0, 18.0),
         );
+        let icon_rect = theme::rect_image_adapte(zone, &tex, ppp);
         painter.image(
             tex.id(),
             icon_rect,

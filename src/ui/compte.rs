@@ -1,31 +1,48 @@
 use crate::database::Database;
 use crate::excel_export;
-use crate::models::Utilisateur;
+use crate::models::{HorairesReference, Utilisateur};
 use crate::theme;
-use chrono::{Datelike, Local};
+use chrono::{Datelike, Local, NaiveTime};
 use rfd::FileDialog;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub struct CompteState {
     pub nom_complet: String,
+    pub nom_utilisateur: String,
     pub nouveau_mdp: String,
     pub confirmation: String,
+    pub ref_matin_arr_h: String,
+    pub ref_matin_arr_m: String,
+    pub ref_matin_sort_h: String,
+    pub ref_matin_sort_m: String,
+    pub ref_aprem_arr_h: String,
+    pub ref_aprem_arr_m: String,
+    pub ref_aprem_sort_h: String,
+    pub ref_aprem_sort_m: String,
     pub whatsapp_numero: String,
     pub mois_bilan: u32,
     pub annee_bilan: i32,
     pub dernier_bilan_excel: Option<String>,
     pub message_profil: String,
     pub message_profil_ok: bool,
+    pub profil_notif_id: u64,
     pub message_mdp: String,
     pub message_mdp_ok: bool,
+    pub mdp_notif_id: u64,
+    pub message_horaires: String,
+    pub message_horaires_ok: bool,
+    pub horaires_notif_id: u64,
     pub message_whatsapp: String,
     pub message_whatsapp_ok: bool,
     pub whatsapp_notif_id: u64,
     pub message_bdd: String,
     pub message_bdd_ok: bool,
+    pub bdd_notif_id: u64,
     pub import_effectue: bool,
+    pub horaires_modifies: bool,
     pub nom_complet_mis_a_jour: Option<String>,
+    pub nom_utilisateur_mis_a_jour: Option<String>,
 }
 
 impl CompteState {
@@ -35,27 +52,56 @@ impl CompteState {
             .ok()
             .flatten()
             .unwrap_or_default();
+        let h = db.get_horaires_reference();
         let now = Local::now().date_naive();
         Self {
             nom_complet: u.nom_complet.clone(),
+            nom_utilisateur: u.nom_utilisateur.clone(),
             nouveau_mdp: String::new(),
             confirmation: String::new(),
+            ref_matin_arr_h: h.matin_arrivee.format("%H").to_string(),
+            ref_matin_arr_m: h.matin_arrivee.format("%M").to_string(),
+            ref_matin_sort_h: h.matin_sortie.format("%H").to_string(),
+            ref_matin_sort_m: h.matin_sortie.format("%M").to_string(),
+            ref_aprem_arr_h: h.aprem_arrivee.format("%H").to_string(),
+            ref_aprem_arr_m: h.aprem_arrivee.format("%M").to_string(),
+            ref_aprem_sort_h: h.aprem_sortie.format("%H").to_string(),
+            ref_aprem_sort_m: h.aprem_sortie.format("%M").to_string(),
             whatsapp_numero,
             mois_bilan: now.month(),
             annee_bilan: now.year(),
             dernier_bilan_excel: None,
             message_profil: String::new(),
             message_profil_ok: true,
+            profil_notif_id: 0,
             message_mdp: String::new(),
             message_mdp_ok: true,
+            mdp_notif_id: 0,
+            message_horaires: String::new(),
+            message_horaires_ok: true,
+            horaires_notif_id: 0,
             message_whatsapp: String::new(),
             message_whatsapp_ok: true,
             whatsapp_notif_id: 0,
             message_bdd: String::new(),
             message_bdd_ok: true,
+            bdd_notif_id: 0,
             import_effectue: false,
+            horaires_modifies: false,
             nom_complet_mis_a_jour: None,
+            nom_utilisateur_mis_a_jour: None,
         }
+    }
+
+    fn charger_horaires(&mut self, h: &HorairesReference) {
+        self.ref_matin_arr_h = h.matin_arrivee.format("%H").to_string();
+        self.ref_matin_arr_m = h.matin_arrivee.format("%M").to_string();
+        self.ref_matin_sort_h = h.matin_sortie.format("%H").to_string();
+        self.ref_matin_sort_m = h.matin_sortie.format("%M").to_string();
+        self.ref_aprem_arr_h = h.aprem_arrivee.format("%H").to_string();
+        self.ref_aprem_arr_m = h.aprem_arrivee.format("%M").to_string();
+        self.ref_aprem_sort_h = h.aprem_sortie.format("%H").to_string();
+        self.ref_aprem_sort_m = h.aprem_sortie.format("%M").to_string();
     }
 }
 
@@ -65,12 +111,128 @@ pub fn afficher(
     utilisateur: &Utilisateur,
     state: &mut CompteState,
 ) {
-    ui.add_space(8.0);
+    let largeur_conteneur = ui.available_width().min(880.0);
 
-    let mut enter_profil = false;
+    ui.allocate_ui_with_layout(
+        egui::vec2(largeur_conteneur, 0.0),
+        egui::Layout::top_down(egui::Align::LEFT),
+        |ui| {
+            ui.set_width(largeur_conteneur);
 
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
+            carte_profil(ui, db, utilisateur, state);
+            ui.add_space(16.0);
+
+            carte_mot_de_passe(ui, db, utilisateur, state);
+            ui.add_space(16.0);
+
+            carte_horaires(ui, db, state);
+            ui.add_space(16.0);
+
+            carte_whatsapp(ui, db, utilisateur, state);
+            ui.add_space(16.0);
+
+            carte_base_de_donnees(ui, db, state);
+            ui.add_space(16.0);
+        },
+    );
+}
+
+fn entete_carte(ui: &mut egui::Ui, titre: &str, sous_titre: Option<&str>) {
+    ui.label(
+        egui::RichText::new(titre)
+            .size(15.0)
+            .color(theme::PRIMAIRE)
+            .strong(),
+    );
+    if let Some(st) = sous_titre {
+        ui.add_space(2.0);
+        ui.label(
+            egui::RichText::new(st)
+                .size(11.5)
+                .color(theme::TEXTE_SECONDAIRE),
+        );
+    }
+    ui.add_space(10.0);
+    theme::separateur(ui);
+    ui.add_space(12.0);
+}
+
+fn carte_profil(
+    ui: &mut egui::Ui,
+    db: &Database,
+    utilisateur: &Utilisateur,
+    state: &mut CompteState,
+) {
+    theme::carte(ui, |ui| {
+        ui.set_width(ui.available_width());
+
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Profil du compte")
+                    .size(15.0)
+                    .color(theme::PRIMAIRE)
+                    .strong(),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                theme::badge(
+                    ui,
+                    &format!("Identifiant actif : {}", utilisateur.nom_utilisateur),
+                    theme::SELECTION_JOUR,
+                    theme::PRIMAIRE,
+                );
+            });
+        });
+        ui.add_space(10.0);
+        theme::separateur(ui);
+        ui.add_space(12.0);
+
+        let mut enter_profil = false;
+        let dispo = ui.available_width();
+
+        if dispo >= 520.0 {
+            let largeur = (dispo - 14.0) / 2.0;
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new("Nom complet")
+                            .size(12.0)
+                            .color(theme::TEXTE_SECONDAIRE)
+                            .strong(),
+                    );
+                    ui.add_space(4.0);
+                    let reponse = ui.add(
+                        egui::TextEdit::singleline(&mut state.nom_complet)
+                            .id(egui::Id::new("compte_nom_complet"))
+                            .desired_width(largeur)
+                            .margin(egui::vec2(12.0, 9.0)),
+                    );
+                    if reponse.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        ui.memory_mut(|m| m.request_focus(egui::Id::new("compte_nom_utilisateur")));
+                    }
+                });
+
+                ui.add_space(14.0);
+
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new("Nom d'utilisateur")
+                            .size(12.0)
+                            .color(theme::TEXTE_SECONDAIRE)
+                            .strong(),
+                    );
+                    ui.add_space(4.0);
+                    let reponse = ui.add(
+                        egui::TextEdit::singleline(&mut state.nom_utilisateur)
+                            .id(egui::Id::new("compte_nom_utilisateur"))
+                            .desired_width(largeur)
+                            .margin(egui::vec2(12.0, 9.0)),
+                    );
+                    if reponse.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        enter_profil = true;
+                    }
+                });
+            });
+        } else {
             ui.label(
                 egui::RichText::new("Nom complet")
                     .size(12.0)
@@ -78,70 +240,145 @@ pub fn afficher(
                     .strong(),
             );
             ui.add_space(4.0);
-            let reponse = ui.add(
+            let r1 = ui.add(
                 egui::TextEdit::singleline(&mut state.nom_complet)
                     .id(egui::Id::new("compte_nom_complet"))
-                    .desired_width(400.0)
+                    .desired_width(dispo)
                     .margin(egui::vec2(12.0, 9.0)),
             );
-            if reponse.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if r1.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                ui.memory_mut(|m| m.request_focus(egui::Id::new("compte_nom_utilisateur")));
+            }
+            ui.add_space(10.0);
+            ui.label(
+                egui::RichText::new("Nom d'utilisateur")
+                    .size(12.0)
+                    .color(theme::TEXTE_SECONDAIRE)
+                    .strong(),
+            );
+            ui.add_space(4.0);
+            let r2 = ui.add(
+                egui::TextEdit::singleline(&mut state.nom_utilisateur)
+                    .id(egui::Id::new("compte_nom_utilisateur"))
+                    .desired_width(dispo)
+                    .margin(egui::vec2(12.0, 9.0)),
+            );
+            if r2.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 enter_profil = true;
             }
-        });
+        }
 
-        ui.add_space(16.0);
+        ui.add_space(14.0);
 
-        ui.vertical(|ui| {
-            ui.add_space(22.0);
-            if theme::bouton_image_texte(
-                ui,
-                "enregistrer_compte.png",
-                "Enregistrer",
-                180.0,
-                42.0,
-            ) {
-                enter_profil = true;
-            }
-        });
-    });
+        if theme::bouton_image_texte(
+            ui,
+            "enregistrer_compte.png",
+            "Enregistrer",
+            175.0,
+            40.0,
+        ) {
+            enter_profil = true;
+        }
 
-    if enter_profil {
-        let nom_propre = state.nom_complet.trim().to_string();
-        if nom_propre.is_empty() {
-            state.message_profil = "Le nom complet est obligatoire.".into();
-            state.message_profil_ok = false;
-        } else {
-            match db.mettre_a_jour_nom_complet(utilisateur.id, &nom_propre) {
-                Ok(_) => {
-                    state.nom_complet = nom_propre.clone();
-                    state.nom_complet_mis_a_jour = Some(nom_propre);
-                    state.message_profil = "Profil mis à jour.".into();
-                    state.message_profil_ok = true;
-                }
-                Err(e) => {
-                    state.message_profil = format!("Erreur : {}", e);
-                    state.message_profil_ok = false;
+        if enter_profil {
+            let nom_propre = state.nom_complet.trim().to_string();
+            let user_propre = state.nom_utilisateur.trim().to_string();
+            if nom_propre.is_empty() {
+                state.message_profil = "Le nom complet est obligatoire.".into();
+                state.message_profil_ok = false;
+                state.profil_notif_id = state.profil_notif_id.wrapping_add(1);
+            } else if user_propre.is_empty() {
+                state.message_profil = "Le nom d'utilisateur est obligatoire.".into();
+                state.message_profil_ok = false;
+                state.profil_notif_id = state.profil_notif_id.wrapping_add(1);
+            } else {
+                match db.mettre_a_jour_profil(
+                    utilisateur.id,
+                    &utilisateur.nom_utilisateur,
+                    &user_propre,
+                    &nom_propre,
+                ) {
+                    Ok(user_enregistre) => {
+                        state.nom_complet = nom_propre.clone();
+                        state.nom_utilisateur = user_enregistre.clone();
+                        state.nom_complet_mis_a_jour = Some(nom_propre);
+                        state.nom_utilisateur_mis_a_jour = Some(user_enregistre);
+                        state.message_profil = "Profil mis à jour.".into();
+                        state.message_profil_ok = true;
+                        state.profil_notif_id = state.profil_notif_id.wrapping_add(1);
+                    }
+                    Err(e) => {
+                        state.message_profil = format!("Erreur : {}", e);
+                        state.message_profil_ok = false;
+                        state.profil_notif_id = state.profil_notif_id.wrapping_add(1);
+                    }
                 }
             }
         }
-    }
+    });
+}
 
-    ui.add_space(28.0);
+fn carte_mot_de_passe(
+    ui: &mut egui::Ui,
+    db: &Database,
+    utilisateur: &Utilisateur,
+    state: &mut CompteState,
+) {
+    theme::carte(ui, |ui| {
+        ui.set_width(ui.available_width());
+        entete_carte(ui, "Changer le mot de passe", None);
 
-    ui.label(
-        egui::RichText::new("Changer le mot de passe")
-            .size(15.0)
-            .color(theme::PRIMAIRE)
-            .strong(),
-    );
-    ui.add_space(10.0);
-    theme::separateur(ui);
-    ui.add_space(10.0);
+        let dispo = ui.available_width();
+        let mut valider = false;
 
-    ui.horizontal(|ui| {
-        let largeur = (ui.available_width().min(820.0) - 12.0) / 2.0;
+        if dispo >= 520.0 {
+            let largeur = (dispo - 14.0) / 2.0;
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new("Nouveau mot de passe")
+                            .size(12.0)
+                            .color(theme::TEXTE_SECONDAIRE)
+                            .strong(),
+                    );
+                    ui.add_space(4.0);
+                    let reponse = ui.add(
+                        egui::TextEdit::singleline(&mut state.nouveau_mdp)
+                            .id(egui::Id::new("compte_nouveau_mdp"))
+                            .hint_text("8 caractères minimum")
+                            .password(false)
+                            .desired_width(largeur)
+                            .margin(egui::vec2(12.0, 9.0)),
+                    );
+                    if reponse.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        ui.memory_mut(|m| m.request_focus(egui::Id::new("compte_confirmation")));
+                    }
+                });
 
-        ui.vertical(|ui| {
+                ui.add_space(14.0);
+
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new("Confirmer le nouveau mot de passe")
+                            .size(12.0)
+                            .color(theme::TEXTE_SECONDAIRE)
+                            .strong(),
+                    );
+                    ui.add_space(4.0);
+                    let reponse = ui.add(
+                        egui::TextEdit::singleline(&mut state.confirmation)
+                            .id(egui::Id::new("compte_confirmation"))
+                            .hint_text("Répéter le mot de passe")
+                            .password(false)
+                            .desired_width(largeur)
+                            .margin(egui::vec2(12.0, 9.0)),
+                    );
+                    if reponse.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        valider = true;
+                    }
+                });
+            });
+        } else {
             ui.label(
                 egui::RichText::new("Nouveau mot de passe")
                     .size(12.0)
@@ -149,21 +386,18 @@ pub fn afficher(
                     .strong(),
             );
             ui.add_space(4.0);
-            let reponse = ui.add(
+            let r1 = ui.add(
                 egui::TextEdit::singleline(&mut state.nouveau_mdp)
                     .id(egui::Id::new("compte_nouveau_mdp"))
+                    .hint_text("8 caractères minimum")
                     .password(false)
-                    .desired_width(largeur)
+                    .desired_width(dispo)
                     .margin(egui::vec2(12.0, 9.0)),
             );
-            if reponse.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if r1.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 ui.memory_mut(|m| m.request_focus(egui::Id::new("compte_confirmation")));
             }
-        });
-
-        ui.add_space(12.0);
-
-        ui.vertical(|ui| {
+            ui.add_space(10.0);
             ui.label(
                 egui::RichText::new("Confirmer le nouveau mot de passe")
                     .size(12.0)
@@ -171,222 +405,565 @@ pub fn afficher(
                     .strong(),
             );
             ui.add_space(4.0);
-            let reponse = ui.add(
+            let r2 = ui.add(
                 egui::TextEdit::singleline(&mut state.confirmation)
                     .id(egui::Id::new("compte_confirmation"))
+                    .hint_text("Répéter le mot de passe")
                     .password(false)
-                    .desired_width(largeur)
+                    .desired_width(dispo)
                     .margin(egui::vec2(12.0, 9.0)),
             );
-            if reponse.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                valider_mdp(db, utilisateur, state);
+            if r2.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                valider = true;
             }
-        });
+        }
+
+        ui.add_space(14.0);
+
+        if theme::bouton_image_texte(ui, "pass.png", "Changer le mot de passe", 240.0, 40.0) {
+            valider = true;
+        }
+
+        if valider {
+            valider_mdp(db, utilisateur, state);
+        }
     });
+}
 
-    ui.add_space(16.0);
+fn carte_horaires(ui: &mut egui::Ui, db: &Database, state: &mut CompteState) {
+    theme::carte(ui, |ui| {
+        ui.set_width(ui.available_width());
+        entete_carte(
+            ui,
+            "Horaires de référence",
+            Some(
+                "Règle des 15 min : tolérance maximale de +15 min à l'arrivée, et départ autorisé au plus tôt 15 min avant la sortie.",
+            ),
+        );
 
-    if theme::bouton_image_texte(ui, "pass.png", "Changer le mot de passe", 280.0, 42.0) {
-        valider_mdp(db, utilisateur, state);
-    }
+        let dispo = ui.available_width();
+        if dispo >= 560.0 {
+            ui.columns(2, |cols| {
+                bloc_horaire_ref(
+                    &mut cols[0],
+                    "MATIN",
+                    egui::Color32::from_rgb(245, 250, 255),
+                    "ref_m_arr",
+                    &mut state.ref_matin_arr_h,
+                    &mut state.ref_matin_arr_m,
+                    "08",
+                    "00",
+                    "ref_m_sort",
+                    &mut state.ref_matin_sort_h,
+                    &mut state.ref_matin_sort_m,
+                    "12",
+                    "00",
+                );
+                bloc_horaire_ref(
+                    &mut cols[1],
+                    "APRÈS-MIDI",
+                    egui::Color32::from_rgb(255, 250, 245),
+                    "ref_a_arr",
+                    &mut state.ref_aprem_arr_h,
+                    &mut state.ref_aprem_arr_m,
+                    "14",
+                    "00",
+                    "ref_a_sort",
+                    &mut state.ref_aprem_sort_h,
+                    &mut state.ref_aprem_sort_m,
+                    "16",
+                    "00",
+                );
+            });
+        } else {
+            bloc_horaire_ref(
+                ui,
+                "MATIN",
+                egui::Color32::from_rgb(245, 250, 255),
+                "ref_m_arr",
+                &mut state.ref_matin_arr_h,
+                &mut state.ref_matin_arr_m,
+                "08",
+                "00",
+                "ref_m_sort",
+                &mut state.ref_matin_sort_h,
+                &mut state.ref_matin_sort_m,
+                "12",
+                "00",
+            );
+            ui.add_space(10.0);
+            bloc_horaire_ref(
+                ui,
+                "APRÈS-MIDI",
+                egui::Color32::from_rgb(255, 250, 245),
+                "ref_a_arr",
+                &mut state.ref_aprem_arr_h,
+                &mut state.ref_aprem_arr_m,
+                "14",
+                "00",
+                "ref_a_sort",
+                &mut state.ref_aprem_sort_h,
+                &mut state.ref_aprem_sort_m,
+                "16",
+                "00",
+            );
+        }
 
-    ui.add_space(28.0);
+        ui.add_space(14.0);
 
-    ui.label(
-        egui::RichText::new("Paramètres")
-            .size(15.0)
-            .color(theme::PRIMAIRE)
-            .strong(),
-    );
-    ui.add_space(10.0);
-    theme::separateur(ui);
-    ui.add_space(10.0);
+        if theme::bouton_image_texte(
+            ui,
+            "enregistrer.png",
+            "Enregistrer les horaires",
+            230.0,
+            40.0,
+        ) {
+            valider_horaires(db, state);
+        }
+    });
+}
 
-    ui.label(
-        egui::RichText::new("Envoyer le bilan à :")
-            .size(13.0)
-            .color(theme::PRIMAIRE)
-            .strong(),
-    );
-    ui.add_space(8.0);
-
-    let mut sauvegarder_whatsapp = false;
-
-    ui.horizontal_wrapped(|ui| {
-        ui.vertical(|ui| {
+#[allow(clippy::too_many_arguments)]
+fn bloc_horaire_ref(
+    ui: &mut egui::Ui,
+    titre: &str,
+    fond: egui::Color32,
+    id_arr: &str,
+    arr_h: &mut String,
+    arr_m: &mut String,
+    hint_arr_h: &str,
+    hint_arr_m: &str,
+    id_sort: &str,
+    sort_h: &mut String,
+    sort_m: &mut String,
+    hint_sort_h: &str,
+    hint_sort_m: &str,
+) {
+    egui::Frame::none()
+        .fill(fond)
+        .rounding(theme::r_md())
+        .stroke(egui::Stroke::new(1.0_f32, theme::BORDURE))
+        .inner_margin(egui::Margin::symmetric(14.0, 12.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.label(
-                egui::RichText::new("Numéro WhatsApp")
+                egui::RichText::new(titre)
                     .size(12.0)
-                    .color(theme::TEXTE_SECONDAIRE)
+                    .color(theme::PRIMAIRE)
                     .strong(),
             );
-            ui.add_space(4.0);
-            let reponse = ui.add(
-                egui::TextEdit::singleline(&mut state.whatsapp_numero)
-                    .id(egui::Id::new("compte_whatsapp_numero"))
-                    .hint_text("+261 34 00 000 00")
-                    .desired_width(280.0)
-                    .margin(egui::vec2(12.0, 9.0)),
-            );
-            if reponse.changed() {
-                sauvegarder_whatsapp = true;
-            }
-            if reponse.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                sauvegarder_whatsapp = true;
-            }
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new("Arrivée")
+                        .size(12.0)
+                        .color(theme::TEXTE_SECONDAIRE)
+                        .strong(),
+                );
+                ui.add_space(4.0);
+                champ_heure_ref(ui, id_arr, arr_h, arr_m, hint_arr_h, hint_arr_m);
+                ui.add_space(16.0);
+                ui.label(
+                    egui::RichText::new("Sortie")
+                        .size(12.0)
+                        .color(theme::TEXTE_SECONDAIRE)
+                        .strong(),
+                );
+                ui.add_space(4.0);
+                champ_heure_ref(ui, id_sort, sort_h, sort_m, hint_sort_h, hint_sort_m);
+            });
         });
+}
 
-        ui.add_space(12.0);
+fn carte_whatsapp(
+    ui: &mut egui::Ui,
+    db: &Database,
+    utilisateur: &Utilisateur,
+    state: &mut CompteState,
+) {
+    theme::carte(ui, |ui| {
+        ui.set_width(ui.available_width());
+        entete_carte(
+            ui,
+            "Envoi du bilan (WhatsApp)",
+            Some("Envoyer le bilan mensuel Excel à un contact WhatsApp."),
+        );
 
-        ui.vertical(|ui| {
-            ui.label(
-                egui::RichText::new("Mois du bilan")
-                    .size(12.0)
-                    .color(theme::TEXTE_SECONDAIRE)
-                    .strong(),
-            );
-            ui.add_space(4.0);
-            let mois_fr = [
-                "Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet", "Août",
-                "Septembre", "Octobre", "Novembre", "Décembre",
-            ];
-            let mois_label = mois_fr[(state.mois_bilan.saturating_sub(1) as usize).min(11)];
-            egui::ComboBox::from_id_source("compte_mois_bilan")
-                .selected_text(mois_label)
-                .width(140.0)
-                .show_ui(ui, |ui| {
-                    for (idx, nom_m) in mois_fr.iter().enumerate() {
-                        ui.selectable_value(&mut state.mois_bilan, (idx + 1) as u32, *nom_m);
+        let mut sauvegarder_whatsapp = false;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new("Numéro WhatsApp")
+                        .size(12.0)
+                        .color(theme::TEXTE_SECONDAIRE)
+                        .strong(),
+                );
+                ui.add_space(4.0);
+                let reponse = ui.add(
+                    egui::TextEdit::singleline(&mut state.whatsapp_numero)
+                        .id(egui::Id::new("compte_whatsapp_numero"))
+                        .hint_text("+261 34 00 000 00")
+                        .desired_width(260.0)
+                        .margin(egui::vec2(12.0, 8.0)),
+                );
+                if reponse.changed() {
+                    sauvegarder_whatsapp = true;
+                }
+                if reponse.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    sauvegarder_whatsapp = true;
+                }
+            });
+
+            ui.add_space(14.0);
+
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new("Mois du bilan")
+                        .size(12.0)
+                        .color(theme::TEXTE_SECONDAIRE)
+                        .strong(),
+                );
+                ui.add_space(4.0);
+                let mois_fr = [
+                    "Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet", "Août",
+                    "Septembre", "Octobre", "Novembre", "Décembre",
+                ];
+                let mois_label = mois_fr[(state.mois_bilan.saturating_sub(1) as usize).min(11)];
+                ui.allocate_ui_with_layout(
+                    egui::vec2(150.0, 34.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        egui::ComboBox::from_id_source("compte_mois_bilan")
+                            .selected_text(mois_label)
+                            .width(146.0)
+                            .show_ui(ui, |ui| {
+                                for (idx, nom_m) in mois_fr.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut state.mois_bilan,
+                                        (idx + 1) as u32,
+                                        *nom_m,
+                                    );
+                                }
+                            });
+                    },
+                );
+            });
+
+            ui.add_space(14.0);
+
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new("Année")
+                        .size(12.0)
+                        .color(theme::TEXTE_SECONDAIRE)
+                        .strong(),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("-").size(14.0).strong())
+                                .fill(egui::Color32::WHITE)
+                                .stroke(egui::Stroke::new(1.0_f32, theme::BORDURE))
+                                .rounding(theme::r_sm())
+                                .min_size(egui::vec2(30.0, 34.0)),
+                        )
+                        .clicked()
+                    {
+                        state.annee_bilan = (state.annee_bilan - 1).max(2000);
+                    }
+                    egui::Frame::none()
+                        .fill(egui::Color32::WHITE)
+                        .rounding(theme::r_sm())
+                        .stroke(egui::Stroke::new(1.0_f32, theme::BORDURE))
+                        .inner_margin(egui::Margin::symmetric(12.0, 7.0))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(state.annee_bilan.to_string())
+                                    .size(13.5)
+                                    .color(theme::TEXTE)
+                                    .strong(),
+                            );
+                        });
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("+").size(14.0).strong())
+                                .fill(egui::Color32::WHITE)
+                                .stroke(egui::Stroke::new(1.0_f32, theme::BORDURE))
+                                .rounding(theme::r_sm())
+                                .min_size(egui::vec2(30.0, 34.0)),
+                        )
+                        .clicked()
+                    {
+                        state.annee_bilan = (state.annee_bilan + 1).min(2100);
                     }
                 });
+            });
         });
 
-        ui.add_space(12.0);
-
-        ui.vertical(|ui| {
-            ui.label(
-                egui::RichText::new("Année")
-                    .size(12.0)
-                    .color(theme::TEXTE_SECONDAIRE)
-                    .strong(),
-            );
-            ui.add_space(4.0);
-            ui.add(
-                egui::DragValue::new(&mut state.annee_bilan)
-                    .range(2000..=2100)
-                    .speed(1),
-            );
-        });
-    });
-
-    if sauvegarder_whatsapp {
-        let _ = db.set_parametre("WhatsappDestinataire", state.whatsapp_numero.trim());
-    }
-
-    ui.add_space(10.0);
-
-    let mut ouvrir_excel_clique: Option<String> = None;
-
-    ui.horizontal_wrapped(|ui| {
-        if theme::bouton_image_texte_bleu(ui, "envoyer.png", "Envoyer sur WhatsApp", 220.0, 42.0) {
-            envoyer_bilan_whatsapp(db, utilisateur, state);
+        if sauvegarder_whatsapp {
+            let _ = db.set_parametre("WhatsappDestinataire", state.whatsapp_numero.trim());
         }
 
-        if let Some(ref chemin) = state.dernier_bilan_excel {
-            ui.add_space(10.0);
-            if theme::bouton_image_texte(ui, "exporter.png", "Ouvrir le fichier Excel", 210.0, 42.0)
+        ui.add_space(14.0);
+
+        let mut ouvrir_excel_clique: Option<String> = None;
+
+        ui.horizontal_wrapped(|ui| {
+            if theme::bouton_image_texte_bleu(ui, "envoyer.png", "Envoyer sur WhatsApp", 220.0, 40.0)
             {
-                ouvrir_excel_clique = Some(chemin.clone());
+                envoyer_bilan_whatsapp(db, utilisateur, state);
+            }
+
+            if let Some(ref chemin) = state.dernier_bilan_excel {
+                ui.add_space(10.0);
+                if theme::bouton_image_texte(
+                    ui,
+                    "exporter.png",
+                    "Ouvrir le fichier Excel",
+                    210.0,
+                    40.0,
+                ) {
+                    ouvrir_excel_clique = Some(chemin.clone());
+                }
+            }
+        });
+
+        if let Some(chemin) = ouvrir_excel_clique {
+            if let Err(e) = ouvrir_fichier_excel(&chemin) {
+                state.message_whatsapp = format!("Ouverture du fichier Excel impossible : {}", e);
+                state.message_whatsapp_ok = false;
+                state.whatsapp_notif_id = state.whatsapp_notif_id.wrapping_add(1);
             }
         }
     });
+}
 
-    if let Some(chemin) = ouvrir_excel_clique {
-        if let Err(e) = ouvrir_fichier_excel(&chemin) {
-            state.message_whatsapp = format!("Ouverture du fichier Excel impossible : {}", e);
-            state.message_whatsapp_ok = false;
-            state.whatsapp_notif_id = state.whatsapp_notif_id.wrapping_add(1);
-        }
+fn carte_base_de_donnees(ui: &mut egui::Ui, db: &Database, state: &mut CompteState) {
+    theme::carte(ui, |ui| {
+        ui.set_width(ui.available_width());
+        entete_carte(ui, "Base de données", None);
+
+        ui.label(
+            egui::RichText::new("Fichier actif :")
+                .size(12.0)
+                .color(theme::TEXTE_SECONDAIRE)
+                .strong(),
+        );
+        ui.add_space(4.0);
+
+        egui::Frame::none()
+            .fill(theme::FOND)
+            .rounding(theme::r_sm())
+            .stroke(egui::Stroke::new(1.0_f32, theme::BORDURE))
+            .inner_margin(egui::Margin::symmetric(10.0, 7.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(db.chemin_base_actuel())
+                            .monospace()
+                            .size(11.5)
+                            .color(theme::TEXTE),
+                    )
+                    .wrap(),
+                );
+            });
+
+        ui.add_space(14.0);
+
+        ui.horizontal_wrapped(|ui| {
+            if theme::bouton_image_texte(ui, "exporter.png", "Exporter la base (.db)", 230.0, 40.0)
+            {
+                if let Some(chemin) = FileDialog::new()
+                    .set_title("Exporter la base de donnees")
+                    .add_filter("Base SQLite", &["db"])
+                    .set_file_name(format!(
+                        "pointage_sauvegarde_{}.db",
+                        chrono::Local::now().format("%Y-%m-%d")
+                    ))
+                    .save_file()
+                {
+                    match db.exporter_base(&chemin.to_string_lossy()) {
+                        Ok(_) => {
+                            state.message_bdd = format!("Base exportée : {}", chemin.display());
+                            state.message_bdd_ok = true;
+                            state.bdd_notif_id = state.bdd_notif_id.wrapping_add(1);
+                        }
+                        Err(e) => {
+                            state.message_bdd = format!("Erreur : {}", e);
+                            state.message_bdd_ok = false;
+                            state.bdd_notif_id = state.bdd_notif_id.wrapping_add(1);
+                        }
+                    }
+                }
+            }
+            ui.add_space(10.0);
+            if theme::bouton_image_texte(ui, "ajouter.png", "Importer une base (.db)", 230.0, 40.0)
+            {
+                if let Some(chemin) = FileDialog::new()
+                    .set_title("Selectionner une base a importer")
+                    .add_filter("Base SQLite", &["db"])
+                    .pick_file()
+                {
+                    match db.importer_base(&chemin.to_string_lossy()) {
+                        Ok(_) => {
+                            state.whatsapp_numero = db
+                                .get_parametre("WhatsappDestinataire")
+                                .ok()
+                                .flatten()
+                                .unwrap_or_default();
+                            let h = db.get_horaires_reference();
+                            state.charger_horaires(&h);
+                            state.horaires_modifies = true;
+                            state.message_bdd =
+                                "Données importées avec succès. Votre compte est conservé.".into();
+                            state.message_bdd_ok = true;
+                            state.bdd_notif_id = state.bdd_notif_id.wrapping_add(1);
+                            state.import_effectue = true;
+                        }
+                        Err(e) => {
+                            state.message_bdd = format!("Erreur : {}", e);
+                            state.message_bdd_ok = false;
+                            state.bdd_notif_id = state.bdd_notif_id.wrapping_add(1);
+                        }
+                    }
+                }
+            }
+        });
+
+        ui.add_space(12.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(
+                    "L'import fusionne les données sans remplacer votre base : les employés, pointages, congés, jours fériés et paramètres manquants sont ajoutés sans doublon. Votre compte et vos identifiants restent privés.",
+                )
+                .size(11.5)
+                .color(theme::TEXTE_SECONDAIRE),
+            )
+            .wrap(),
+        );
+    });
+}
+
+fn nettoyer_deux_chiffres(valeur: &mut String) {
+    let propre: String = valeur.chars().filter(|c| c.is_ascii_digit()).take(2).collect();
+    if *valeur != propre {
+        *valeur = propre;
     }
+}
 
-    ui.add_space(28.0);
+fn parser_heure_obligatoire(h_str: &str, m_str: &str) -> Result<NaiveTime, String> {
+    let h_trim = h_str.trim();
+    if h_trim.is_empty() {
+        return Err("Toutes les heures de référence sont obligatoires.".into());
+    }
+    let heure = h_trim
+        .parse::<u32>()
+        .map_err(|_| "Heure invalide (00 à 23).".to_string())?;
+    let m_trim = m_str.trim();
+    let minute = if m_trim.is_empty() {
+        0
+    } else {
+        m_trim
+            .parse::<u32>()
+            .map_err(|_| "Minute invalide (00 à 59).".to_string())?
+    };
+    NaiveTime::from_hms_opt(heure, minute, 0)
+        .ok_or_else(|| "Horaire invalide : heures entre 00 et 23, minutes entre 00 et 59.".into())
+}
 
-    theme::separateur(ui);
-    ui.add_space(10.0);
-
-    ui.label(
-        egui::RichText::new("Base de données de ce compte :")
-            .size(12.0)
-            .color(theme::TEXTE_SECONDAIRE)
-            .strong(),
-    );
-    ui.add_space(4.0);
-    ui.label(
-        egui::RichText::new(db.chemin_base_actuel())
-            .size(11.5)
-            .color(theme::TEXTE),
-    );
-    ui.add_space(14.0);
+fn champ_heure_ref(
+    ui: &mut egui::Ui,
+    id_prefix: &str,
+    h_str: &mut String,
+    m_str: &mut String,
+    hint_h: &str,
+    hint_m: &str,
+) {
+    let id_h = egui::Id::new(format!("{}_h", id_prefix));
+    let id_m = egui::Id::new(format!("{}_m", id_prefix));
 
     ui.horizontal(|ui| {
-        if theme::bouton_image_texte(ui, "exporter.png", "Exporter la base (.db)", 280.0, 42.0) {
-            if let Some(chemin) = FileDialog::new()
-                .set_title("Exporter la base de donnees")
-                .add_filter("Base SQLite", &["db"])
-                .set_file_name(format!(
-                    "pointage_sauvegarde_{}.db",
-                    chrono::Local::now().format("%Y-%m-%d")
-                ))
-                .save_file()
-            {
-                match db.exporter_base(&chemin.to_string_lossy()) {
-                    Ok(_) => {
-                        state.message_bdd = format!("Base exportee : {}", chemin.display());
-                        state.message_bdd_ok = true;
-                    }
-                    Err(e) => {
-                        state.message_bdd = format!("Erreur : {}", e);
-                        state.message_bdd_ok = false;
-                    }
-                }
+        ui.spacing_mut().item_spacing.x = 3.0;
+
+        let r_h = ui.add(
+            egui::TextEdit::singleline(h_str)
+                .id(id_h)
+                .desired_width(30.0)
+                .hint_text(hint_h)
+                .horizontal_align(egui::Align::Center)
+                .margin(egui::vec2(3.0, 5.0)),
+        );
+
+        ui.label(
+            egui::RichText::new(":")
+                .size(13.0)
+                .color(theme::TEXTE_SECONDAIRE)
+                .strong(),
+        );
+
+        let r_m = ui.add(
+            egui::TextEdit::singleline(m_str)
+                .id(id_m)
+                .desired_width(30.0)
+                .hint_text(hint_m)
+                .horizontal_align(egui::Align::Center)
+                .margin(egui::vec2(3.0, 5.0)),
+        );
+
+        if r_h.changed() {
+            nettoyer_deux_chiffres(h_str);
+            if h_str.len() == 2 {
+                ui.memory_mut(|m| m.request_focus(id_m));
             }
         }
-        ui.add_space(12.0);
-        if theme::bouton_image_texte(ui, "ajouter.png", "Importer une base (.db)", 280.0, 42.0) {
-            if let Some(chemin) = FileDialog::new()
-                .set_title("Selectionner une base a importer")
-                .add_filter("Base SQLite", &["db"])
-                .pick_file()
-            {
-                match db.importer_base(&chemin.to_string_lossy()) {
-                    Ok(_) => {
-                        state.whatsapp_numero = db
-                            .get_parametre("WhatsappDestinataire")
-                            .ok()
-                            .flatten()
-                            .unwrap_or_default();
-                        state.message_bdd =
-                            "Données importées avec succès. Votre compte est conservé.".into();
-                        state.message_bdd_ok = true;
-                        state.import_effectue = true;
-                    }
-                    Err(e) => {
-                        state.message_bdd = format!("Erreur : {}", e);
-                        state.message_bdd_ok = false;
-                    }
-                }
+        if r_m.changed() {
+            nettoyer_deux_chiffres(m_str);
+        }
+        if r_h.lost_focus() || r_m.lost_focus() {
+            if let Ok(t) = parser_heure_obligatoire(h_str, m_str) {
+                *h_str = t.format("%H").to_string();
+                *m_str = t.format("%M").to_string();
             }
         }
     });
+}
 
-    ui.add_space(12.0);
-    ui.label(
-        egui::RichText::new(
-            "L'import fusionne les données de travail sans remplacer votre base : les employés, pointages, congés, jours fériés et paramètres manquants sont ajoutés. Les doublons sont conservés une seule fois. Votre compte et vos identifiants restent privés et ne sont jamais importés.",
-        )
-        .size(11.5)
-        .color(theme::TEXTE_SECONDAIRE),
-    );
+fn lire_horaires_saisis(state: &CompteState) -> Result<HorairesReference, String> {
+    Ok(HorairesReference {
+        matin_arrivee: parser_heure_obligatoire(&state.ref_matin_arr_h, &state.ref_matin_arr_m)?,
+        matin_sortie: parser_heure_obligatoire(&state.ref_matin_sort_h, &state.ref_matin_sort_m)?,
+        aprem_arrivee: parser_heure_obligatoire(&state.ref_aprem_arr_h, &state.ref_aprem_arr_m)?,
+        aprem_sortie: parser_heure_obligatoire(&state.ref_aprem_sort_h, &state.ref_aprem_sort_m)?,
+    })
+}
+
+fn valider_horaires(db: &Database, state: &mut CompteState) {
+    state.message_horaires.clear();
+    match lire_horaires_saisis(state) {
+        Ok(h) => match db.set_horaires_reference(&h) {
+            Ok(()) => {
+                state.charger_horaires(&h);
+                state.horaires_modifies = true;
+                state.message_horaires = "Horaires de référence enregistrés.".into();
+                state.message_horaires_ok = true;
+                state.horaires_notif_id = state.horaires_notif_id.wrapping_add(1);
+            }
+            Err(e) => {
+                state.message_horaires = e;
+                state.message_horaires_ok = false;
+                state.horaires_notif_id = state.horaires_notif_id.wrapping_add(1);
+            }
+        },
+        Err(e) => {
+            state.message_horaires = e;
+            state.message_horaires_ok = false;
+            state.horaires_notif_id = state.horaires_notif_id.wrapping_add(1);
+        }
+    }
 }
 
 fn valider_mdp(db: &Database, utilisateur: &Utilisateur, state: &mut CompteState) {
@@ -414,6 +991,7 @@ fn valider_mdp(db: &Database, utilisateur: &Utilisateur, state: &mut CompteState
             }
         }
     }
+    state.mdp_notif_id = state.mdp_notif_id.wrapping_add(1);
 }
 
 fn normaliser_numero_whatsapp(saisie: &str) -> String {

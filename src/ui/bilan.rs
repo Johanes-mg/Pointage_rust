@@ -1,8 +1,5 @@
-use crate::database::{
-    note_aprem_arrivee_5, note_aprem_sortie_5, note_matin_arrivee_5, note_matin_sortie_5,
-    Database,
-};
-use crate::models::{Conge, EnregistrementPointage, Personnel};
+use crate::database::Database;
+use crate::models::{Conge, EnregistrementPointage, HorairesReference, Personnel};
 use crate::theme;
 use chrono::{Datelike, Local, NaiveDate, Weekday};
 use std::collections::{HashMap, HashSet};
@@ -63,10 +60,11 @@ pub struct BilanState {
     pub personnel_selectionne: Option<i64>,
     pub date_detaillee: Option<NaiveDate>,
     pub cache_personnel: Option<Vec<Personnel>>,
+    pub horaires_ref: Option<HorairesReference>,
     pub cache_personnel_id: Option<i64>,
     pub cache_mois: Option<NaiveDate>,
     pub cache_pointages: HashMap<NaiveDate, EnregistrementPointage>,
-    pub cache_jours_pointes: Vec<u32>,
+    pub cache_jours_pointes: HashSet<u32>,
     pub cache_feries: HashMap<u32, Vec<String>>,
     pub cache_conges: Vec<Conge>,
     pub cache_classement: Option<Vec<ClassementEntry>>,
@@ -83,10 +81,11 @@ impl BilanState {
             personnel_selectionne: None,
             date_detaillee: None,
             cache_personnel: None,
+            horaires_ref: None,
             cache_personnel_id: None,
             cache_mois: None,
             cache_pointages: HashMap::new(),
-            cache_jours_pointes: Vec::new(),
+            cache_jours_pointes: HashSet::new(),
             cache_feries: HashMap::new(),
             cache_conges: Vec::new(),
             cache_classement: None,
@@ -98,6 +97,7 @@ impl BilanState {
 
     pub fn invalider_cache(&mut self) {
         self.cache_personnel = None;
+        self.horaires_ref = None;
         self.cache_personnel_id = None;
         self.cache_mois = None;
         self.cache_pointages.clear();
@@ -120,6 +120,10 @@ impl BilanState {
 }
 
 pub fn afficher(ui: &mut egui::Ui, db: &Database, state: &mut BilanState) {
+
+    if state.horaires_ref.is_none() {
+        state.horaires_ref = Some(db.get_horaires_reference());
+    }
 
     if state.cache_personnel.is_none() {
         match db.get_personnel() {
@@ -362,7 +366,8 @@ fn afficher_classement(
             db.get_conges_du_mois(annee, mois),
         ) {
             (Ok(feries), Ok(conges)) => {
-                match calculer_classement(db, personnel, annee, mois, &feries, &conges) {
+                let horaires = state.horaires_ref.unwrap_or_default();
+                match calculer_classement(db, personnel, annee, mois, &feries, &conges, &horaires) {
                     Ok(classement) => {
                         state.cache_feries = feries;
                         state.cache_conges = conges;
@@ -675,7 +680,10 @@ fn conge_periodes(conges: &[Conge], personnel_id: i64, date: NaiveDate) -> (bool
     }
 }
 
-fn calculer_note_matin_10(pt: &EnregistrementPointage) -> Option<f64> {
+fn calculer_note_matin_10(
+    pt: &EnregistrementPointage,
+    horaires: &HorairesReference,
+) -> Option<f64> {
     let arrivee = pt.matin_arrivee;
     let depart = pt.matin_sortie;
     if arrivee.is_none() && depart.is_none() {
@@ -683,15 +691,18 @@ fn calculer_note_matin_10(pt: &EnregistrementPointage) -> Option<f64> {
     }
     let mut points = 0.0;
     if let Some(a) = arrivee {
-        points += note_matin_arrivee_5(a);
+        points += horaires.note_matin_arrivee_5(a);
     }
     if let Some(d) = depart {
-        points += note_matin_sortie_5(d);
+        points += horaires.note_matin_sortie_5(d);
     }
     Some(points)
 }
 
-fn calculer_note_apres_midi_10(pt: &EnregistrementPointage) -> Option<f64> {
+fn calculer_note_apres_midi_10(
+    pt: &EnregistrementPointage,
+    horaires: &HorairesReference,
+) -> Option<f64> {
     let arrivee = pt.apres_midi_arrivee;
     let depart = pt.apres_midi_sortie;
     if arrivee.is_none() && depart.is_none() {
@@ -699,10 +710,10 @@ fn calculer_note_apres_midi_10(pt: &EnregistrementPointage) -> Option<f64> {
     }
     let mut points = 0.0;
     if let Some(a) = arrivee {
-        points += note_aprem_arrivee_5(a);
+        points += horaires.note_aprem_arrivee_5(a);
     }
     if let Some(d) = depart {
-        points += note_aprem_sortie_5(d);
+        points += horaires.note_aprem_sortie_5(d);
     }
     Some(points)
 }
@@ -713,6 +724,7 @@ fn note_effective(
     conges: &[Conge],
     personnel_id: i64,
     date: NaiveDate,
+    horaires: &HorairesReference,
 ) -> Option<f64> {
     let jour = date.day();
     if ferie_jour_entier(feries, jour) {
@@ -729,12 +741,12 @@ fn note_effective(
     let note_m = if matin_bloque {
         None
     } else {
-        calculer_note_matin_10(pt)
+        calculer_note_matin_10(pt, horaires)
     };
     let note_a = if aprem_bloque {
         None
     } else {
-        calculer_note_apres_midi_10(pt)
+        calculer_note_apres_midi_10(pt, horaires)
     };
 
     let mut pts_bruts = 0.0;
@@ -794,6 +806,7 @@ fn calculer_classement(
     mois: u32,
     feries: &HashMap<u32, Vec<String>>,
     conges: &[Conge],
+    horaires: &HorairesReference,
 ) -> Result<Vec<ClassementEntry>, String> {
     let nb = jours_dans_mois(annee, mois);
     let debut = NaiveDate::from_ymd_opt(annee, mois, 1)
@@ -801,6 +814,10 @@ fn calculer_classement(
     let fin = NaiveDate::from_ymd_opt(annee, mois, nb)
         .ok_or_else(|| "Mois de classement invalide.".to_string())?;
     let pointages = db.get_pointages_periode(debut, fin)?;
+    let mut pointages_par_perso: HashMap<i64, Vec<&EnregistrementPointage>> = HashMap::new();
+    for pt in &pointages {
+        pointages_par_perso.entry(pt.personnel_id).or_default().push(pt);
+    }
 
     let mut resultats: Vec<ClassementEntry> = personnel
         .iter()
@@ -808,7 +825,7 @@ fn calculer_classement(
             let jours_ouvrables = jours_ouvrables_perso(p, annee, mois, feries, conges) as f64;
             let mut somme = 0.0_f64;
             let mut compte = 0_usize;
-            for pt in pointages.iter().filter(|pt| pt.personnel_id == p.id) {
+            for pt in pointages_par_perso.get(&p.id).into_iter().flatten().copied() {
                 if est_week_end(pt.date_pointage) {
                     continue;
                 }
@@ -821,7 +838,7 @@ fn calculer_classement(
                 if cm && ca {
                     continue;
                 }
-                if let Some(n) = note_effective(pt, feries, conges, p.id, pt.date_pointage) {
+                if let Some(n) = note_effective(pt, feries, conges, p.id, pt.date_pointage, horaires) {
                     somme += n;
                     compte += 1;
                 }
@@ -904,7 +921,7 @@ fn afficher_bilan_perso(
 
         let chargement = (
             db.get_jours_pointes_du_mois(p_sel.id, annee, mois),
-            db.get_pointages_periode(debut, fin),
+            db.get_pointages_periode_personnel(p_sel.id, debut, fin),
             db.get_jours_feries_du_mois(annee, mois),
             db.get_conges_du_mois(annee, mois),
         );
@@ -927,27 +944,25 @@ fn afficher_bilan_perso(
 
         state.cache_pointages = pointages
             .into_iter()
-            .filter(|pt| pt.personnel_id == p_sel.id)
             .map(|pt| (pt.date_pointage, pt))
             .collect();
-        state.cache_jours_pointes = jours_pointes.into_iter().collect();
-        state.cache_jours_pointes.sort();
+        state.cache_jours_pointes = jours_pointes;
         state.cache_personnel_id = Some(p_sel.id);
         state.cache_mois = Some(state.mois_affiche);
     }
 
-    let nb = jours_dans_mois(state.mois_affiche.year(), state.mois_affiche.month());
-    let dict = state.cache_pointages.clone();
-    let jours_pointes_set: HashSet<u32> = state.cache_jours_pointes.iter().copied().collect();
-    let feries = state.cache_feries.clone();
-    let conges = state.cache_conges.clone();
+    let annee_aff = state.mois_affiche.year();
+    let mois_aff = state.mois_affiche.month();
+    let nb = jours_dans_mois(annee_aff, mois_aff);
+    let horaires = state.horaires_ref.unwrap_or_default();
+    let date_detaillee_courante = state.date_detaillee;
 
     let jours_ouvrables = jours_ouvrables_perso(
         p_sel,
-        state.mois_affiche.year(),
-        state.mois_affiche.month(),
-        &feries,
-        &conges,
+        annee_aff,
+        mois_aff,
+        &state.cache_feries,
+        &state.cache_conges,
     );
 
     ui.label(
@@ -974,20 +989,20 @@ fn afficher_bilan_perso(
             )
             .unwrap();
             let week_end = est_week_end(date);
-            let pointe = jours_pointes_set.contains(&j);
-            let detail = state.date_detaillee == Some(date);
+            let pointe = state.cache_jours_pointes.contains(&j);
+            let detail = date_detaillee_courante == Some(date);
             let avant_arrivee = p_sel.date_arrivee.map(|a| date < a).unwrap_or(false);
-            let (conge_m, conge_a) = conge_periodes(&conges, p_sel.id, date);
+            let (conge_m, conge_a) = conge_periodes(&state.cache_conges, p_sel.id, date);
             let conge_total = conge_m && conge_a;
             let conge_partiel = (conge_m ^ conge_a) && !conge_total;
 
-            let ferie_j = ferie_jour_entier(&feries, j);
-            let ferie_m = ferie_periode(&feries, j, "matin");
-            let ferie_a = ferie_periode(&feries, j, "aprem");
+            let ferie_j = ferie_jour_entier(&state.cache_feries, j);
+            let ferie_m = ferie_periode(&state.cache_feries, j, "matin");
+            let ferie_a = ferie_periode(&state.cache_feries, j, "aprem");
 
-            let note = dict
+            let note = state.cache_pointages
                 .get(&date)
-                .and_then(|pt| note_effective(pt, &feries, &conges, p_sel.id, date));
+                .and_then(|pt| note_effective(pt, &state.cache_feries, &state.cache_conges, p_sel.id, date, &horaires));
 
             let (fond, texte) = if avant_arrivee {
                 (
@@ -1091,18 +1106,18 @@ fn afficher_bilan_perso(
                 continue;
             }
         }
-        let (cm, ca) = conge_periodes(&conges, p_sel.id, date);
+        let (cm, ca) = conge_periodes(&state.cache_conges, p_sel.id, date);
         if cm && ca {
             en_conge_count += 1;
             continue;
         }
-        if ferie_jour_entier(&feries, j) {
+        if ferie_jour_entier(&state.cache_feries, j) {
             continue;
         }
 
-        match dict
+        match state.cache_pointages
             .get(&date)
-            .and_then(|pt| note_effective(pt, &feries, &conges, p_sel.id, date))
+            .and_then(|pt| note_effective(pt, &state.cache_feries, &state.cache_conges, p_sel.id, date, &horaires))
         {
             Some(n) if n >= 16.0 => bien += 1,
             Some(n) if n >= 10.0 => moyen += 1,
@@ -1137,7 +1152,7 @@ fn afficher_bilan_perso(
             }
         }
 
-        let (cm, ca) = conge_periodes(&conges, p_sel.id, d);
+        let (cm, ca) = conge_periodes(&state.cache_conges, p_sel.id, d);
         if cm && ca {
             ui.label(
                 egui::RichText::new("Jour de congé : non comptabilisé")
@@ -1159,21 +1174,21 @@ fn afficher_bilan_perso(
         }
 
         let j = d.day();
-        if ferie_jour_entier(&feries, j) {
+        if ferie_jour_entier(&state.cache_feries, j) {
             ui.label(
                 egui::RichText::new("Jour férié (jour entier)")
                     .size(12.5)
                     .color(theme::WARNING)
                     .strong(),
             );
-        } else if ferie_periode(&feries, j, "matin") {
+        } else if ferie_periode(&state.cache_feries, j, "matin") {
             ui.label(
                 egui::RichText::new("Matin férié")
                     .size(12.5)
                     .color(theme::WARNING)
                     .strong(),
             );
-        } else if ferie_periode(&feries, j, "aprem") {
+        } else if ferie_periode(&state.cache_feries, j, "aprem") {
             ui.label(
                 egui::RichText::new("Après-midi férié")
                     .size(12.5)
@@ -1197,9 +1212,9 @@ fn afficher_bilan_perso(
             );
         }
 
-        match dict.get(&d) {
+        match state.cache_pointages.get(&d) {
             None => {
-                if !ferie_jour_entier(&feries, j) {
+                if !ferie_jour_entier(&state.cache_feries, j) {
                     ui.label(
                         egui::RichText::new("Aucun pointage enregistré : jour compté comme absent.")
                             .size(12.5)
@@ -1208,19 +1223,19 @@ fn afficher_bilan_perso(
                 }
             }
             Some(pt) => {
-                let matin_bloque = ferie_periode(&feries, j, "matin") || cm;
-                let aprem_bloque = ferie_periode(&feries, j, "aprem") || ca;
+                let matin_bloque = ferie_periode(&state.cache_feries, j, "matin") || cm;
+                let aprem_bloque = ferie_periode(&state.cache_feries, j, "aprem") || ca;
                 let note_m = if matin_bloque {
                     None
                 } else {
-                    calculer_note_matin_10(pt)
+                    calculer_note_matin_10(pt, &horaires)
                 };
                 let note_a = if aprem_bloque {
                     None
                 } else {
-                    calculer_note_apres_midi_10(pt)
+                    calculer_note_apres_midi_10(pt, &horaires)
                 };
-                let total_j = note_effective(pt, &feries, &conges, p_sel.id, d);
+                let total_j = note_effective(pt, &state.cache_feries, &state.cache_conges, p_sel.id, d, &horaires);
 
                 let note_m_txt = note_m
                     .map(|n| format!("{:.1}/10", n))

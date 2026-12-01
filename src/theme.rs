@@ -1,4 +1,5 @@
 use egui::{Color32, FontId, Rounding, Stroke, TextureFilter, TextureOptions, TextureWrapMode};
+use image::imageops::FilterType;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -27,6 +28,8 @@ pub const JOUR_MAUVAIS_BG: Color32 = Color32::from_rgb(255, 220, 220);
 pub const FERIE_DEMI_BG: Color32 = Color32::from_rgb(255, 236, 214);
 
 pub const SELECTION_TEXTE: Color32 = Color32::from_rgb(210, 214, 220);
+
+const CACHE_IMAGES_MAX: usize = 128;
 
 pub fn r_sm() -> Rounding {
     Rounding::same(6.0)
@@ -115,7 +118,16 @@ pub fn configurer_style(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-static IMAGES: Mutex<Option<HashMap<String, egui::TextureHandle>>> = Mutex::new(None);
+static IMAGES: Mutex<Option<HashMap<(String, u32, u32), egui::TextureHandle>>> = Mutex::new(None);
+
+fn fnv1a_64(data: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in data {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
 
 fn chemins_possibles(nom: &str) -> Vec<String> {
     let mut chemins = vec![format!("Images/{}", nom)];
@@ -135,11 +147,17 @@ fn chemins_possibles(nom: &str) -> Vec<String> {
     chemins
 }
 
-pub fn image(ctx: &egui::Context, nom: &str) -> Option<egui::TextureHandle> {
+fn charger_texture_redimensionnee(
+    ctx: &egui::Context,
+    nom: &str,
+    cible_w: u32,
+    cible_h: u32,
+) -> Option<egui::TextureHandle> {
+    let cle = (nom.to_string(), cible_w, cible_h);
     {
         let cache = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(map) = cache.as_ref() {
-            if let Some(tex) = map.get(nom) {
+            if let Some(tex) = map.get(&cle) {
                 return Some(tex.clone());
             }
         }
@@ -148,7 +166,13 @@ pub fn image(ctx: &egui::Context, nom: &str) -> Option<egui::TextureHandle> {
     for chemin in chemins_possibles(nom) {
         if let Ok(bytes) = std::fs::read(&chemin) {
             if let Ok(img) = image::load_from_memory(&bytes) {
-                let rgba = img.to_rgba8();
+                let empreinte = fnv1a_64(&bytes);
+                let traitee = if img.width() > cible_w || img.height() > cible_h {
+                    img.resize(cible_w, cible_h, FilterType::Lanczos3)
+                } else {
+                    img
+                };
+                let rgba = traitee.to_rgba8();
                 let taille = [rgba.width() as usize, rgba.height() as usize];
                 let pixels = rgba.into_raw();
                 let color_image = egui::ColorImage::from_rgba_unmultiplied(taille, &pixels);
@@ -157,17 +181,60 @@ pub fn image(ctx: &egui::Context, nom: &str) -> Option<egui::TextureHandle> {
                     minification: TextureFilter::Linear,
                     wrap_mode: TextureWrapMode::ClampToEdge,
                 };
-                let texture = ctx.load_texture(nom, color_image, options);
+                let nom_tex = format!("{}_{}x{}_{:x}", nom, cible_w, cible_h, empreinte);
+                let texture = ctx.load_texture(nom_tex, color_image, options);
 
                 let mut cache = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
                 let map = cache.get_or_insert_with(HashMap::new);
-                map.insert(nom.to_string(), texture.clone());
+                if map.len() >= CACHE_IMAGES_MAX {
+                    map.clear();
+                }
+                map.insert(cle, texture.clone());
                 return Some(texture);
             }
         }
     }
 
     None
+}
+
+pub fn image_nette(
+    ctx: &egui::Context,
+    nom: &str,
+    largeur: f32,
+    hauteur: f32,
+) -> Option<egui::TextureHandle> {
+    let ppp = ctx.pixels_per_point().clamp(1.0, 4.0);
+    let cible_w = (largeur * ppp).round().max(1.0) as u32;
+    let cible_h = (hauteur * ppp).round().max(1.0) as u32;
+    charger_texture_redimensionnee(ctx, nom, cible_w, cible_h)
+}
+
+#[allow(dead_code)]
+pub fn image(ctx: &egui::Context, nom: &str) -> Option<egui::TextureHandle> {
+    image_nette(ctx, nom, 24.0, 24.0)
+}
+
+fn aligner_pixel(v: f32, ppp: f32) -> f32 {
+    (v * ppp).round() / ppp
+}
+
+pub fn rect_image_adapte(
+    zone: egui::Rect,
+    tex: &egui::TextureHandle,
+    ppp: f32,
+) -> egui::Rect {
+    let ppp = ppp.clamp(1.0, 4.0);
+    let natif = tex.size_vec2();
+    if natif.x <= 0.0 || natif.y <= 0.0 {
+        return zone;
+    }
+    let ratio = (zone.width() / natif.x).min(zone.height() / natif.y);
+    let w = aligner_pixel((natif.x * ratio).max(1.0), ppp);
+    let h = aligner_pixel((natif.y * ratio).max(1.0), ppp);
+    let min_x = aligner_pixel(zone.center().x - w / 2.0, ppp);
+    let min_y = aligner_pixel(zone.center().y - h / 2.0, ppp);
+    egui::Rect::from_min_size(egui::pos2(min_x, min_y), egui::vec2(w, h))
 }
 
 pub fn image_ui(
@@ -177,14 +244,10 @@ pub fn image_ui(
     hauteur: f32,
 ) -> egui::Response {
     let ctx = ui.ctx().clone();
-    if let Some(tex) = image(&ctx, nom) {
+    if let Some(tex) = image_nette(&ctx, nom, largeur, hauteur) {
         let natif = tex.size_vec2();
         let ratio = (largeur / natif.x).min(hauteur / natif.y);
-        let taille = if ratio >= 1.0 {
-            egui::vec2(largeur, hauteur)
-        } else {
-            egui::vec2(natif.x * ratio, natif.y * ratio)
-        };
+        let taille = egui::vec2(natif.x * ratio, natif.y * ratio);
         ui.add(egui::Image::new(&tex).fit_to_exact_size(taille))
     } else {
         let (rect, resp) =
@@ -221,6 +284,7 @@ pub fn bouton_image_texte(
     hauteur: f32,
 ) -> bool {
     let ctx = ui.ctx().clone();
+    let ppp = ctx.pixels_per_point();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(largeur, hauteur), egui::Sense::click());
 
     let fond = if resp.hovered() {
@@ -235,19 +299,19 @@ pub fn bouton_image_texte(
     painter.rect_stroke(rect, r_md(), Stroke::new(1.0_f32, bordure));
 
     let mut x = rect.left() + 14.0;
-    if let Some(tex) = image(&ctx, fichier_image) {
-        let img_size = egui::vec2(20.0, 20.0);
-        let img_rect = egui::Rect::from_min_size(
-            egui::pos2(x, rect.center().y - img_size.y / 2.0),
-            img_size,
+    if let Some(tex) = image_nette(&ctx, fichier_image, 20.0, 20.0) {
+        let zone = egui::Rect::from_min_size(
+            egui::pos2(x, rect.center().y - 10.0),
+            egui::vec2(20.0, 20.0),
         );
+        let img_rect = rect_image_adapte(zone, &tex, ppp);
         painter.image(
             tex.id(),
             img_rect,
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             Color32::WHITE,
         );
-        x += img_size.x + 10.0;
+        x += 20.0 + 10.0;
     }
 
     painter.text(
@@ -271,6 +335,7 @@ pub fn bouton_image_seule(
     taille_icone: f32,
 ) -> bool {
     let ctx = ui.ctx().clone();
+    let ppp = ctx.pixels_per_point();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(taille, taille), egui::Sense::click());
 
     let fond = if resp.hovered() {
@@ -284,9 +349,10 @@ pub fn bouton_image_seule(
     painter.rect_filled(rect, r_md(), fond);
     painter.rect_stroke(rect, r_md(), Stroke::new(1.0_f32, bordure));
 
-    if let Some(tex) = image(&ctx, fichier_image) {
-        let img_rect =
+    if let Some(tex) = image_nette(&ctx, fichier_image, taille_icone, taille_icone) {
+        let zone =
             egui::Rect::from_center_size(rect.center(), egui::vec2(taille_icone, taille_icone));
+        let img_rect = rect_image_adapte(zone, &tex, ppp);
         painter.image(
             tex.id(),
             img_rect,
@@ -527,6 +593,7 @@ fn decoder_bmp_32(data: &[u8], w: u32) -> Option<egui::IconData> {
         height: h,
     })
 }
+
 pub fn bouton_image_texte_bleu(
     ui: &mut egui::Ui,
     fichier_image: &str,
@@ -535,6 +602,7 @@ pub fn bouton_image_texte_bleu(
     hauteur: f32,
 ) -> bool {
     let ctx = ui.ctx().clone();
+    let ppp = ctx.pixels_per_point();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(largeur, hauteur), egui::Sense::click());
 
     let fond = if resp.hovered() {
@@ -547,19 +615,19 @@ pub fn bouton_image_texte_bleu(
     painter.rect_filled(rect, r_md(), fond);
 
     let mut x = rect.left() + 14.0;
-    if let Some(tex) = image(&ctx, fichier_image) {
-        let img_size = egui::vec2(20.0, 20.0);
-        let img_rect = egui::Rect::from_min_size(
-            egui::pos2(x, rect.center().y - img_size.y / 2.0),
-            img_size,
+    if let Some(tex) = image_nette(&ctx, fichier_image, 20.0, 20.0) {
+        let zone = egui::Rect::from_min_size(
+            egui::pos2(x, rect.center().y - 10.0),
+            egui::vec2(20.0, 20.0),
         );
+        let img_rect = rect_image_adapte(zone, &tex, ppp);
         painter.image(
             tex.id(),
             img_rect,
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             Color32::WHITE,
         );
-        x += img_size.x + 10.0;
+        x += 20.0 + 10.0;
     }
 
     painter.text(

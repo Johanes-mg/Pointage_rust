@@ -1,5 +1,5 @@
 use crate::database::Database;
-use crate::models::Personnel;
+use crate::models::{HorairesReference, Personnel};
 use crate::theme;
 use chrono::{Datelike, Local, NaiveDate, NaiveTime};
 use std::collections::HashMap;
@@ -87,6 +87,7 @@ pub struct PointageState {
     pub mois_affiche: NaiveDate,
     pub date_selectionnee: NaiveDate,
     pub cache_personnel: Option<Vec<Personnel>>,
+    pub horaires_ref: Option<HorairesReference>,
     pub cache_date_pointages: Option<NaiveDate>,
     pub pointages_jour: Vec<i64>,
     pub enregistrements_jour: Vec<i64>,
@@ -114,6 +115,7 @@ impl PointageState {
             mois_affiche: NaiveDate::from_ymd_opt(t.year(), t.month(), 1).unwrap(),
             date_selectionnee: t,
             cache_personnel: None,
+            horaires_ref: None,
             cache_date_pointages: None,
             pointages_jour: Vec::new(),
             enregistrements_jour: Vec::new(),
@@ -137,6 +139,7 @@ impl PointageState {
 
     pub fn invalider_cache(&mut self) {
         self.cache_personnel = None;
+        self.horaires_ref = None;
         self.cache_date_pointages = None;
         self.pointages_jour.clear();
         self.enregistrements_jour.clear();
@@ -515,12 +518,14 @@ fn charger_pointages_jour(db: &Database, state: &mut PointageState) {
     let date_changee = state.cache_date_pointages != Some(state.date_selectionnee);
 
     if !date_changee {
-        if let Some(personnes) = state.cache_personnel.clone() {
-            for p in &personnes {
-                state
-                    .brouillons
-                    .entry(p.id)
-                    .or_insert_with(PointageEnCours::default);
+        if let Some(ref personnes) = state.cache_personnel {
+            if state.brouillons.len() < personnes.len() {
+                for p in personnes {
+                    state
+                        .brouillons
+                        .entry(p.id)
+                        .or_insert_with(PointageEnCours::default);
+                }
             }
         }
         return;
@@ -555,38 +560,40 @@ fn charger_pointages_jour(db: &Database, state: &mut PointageState) {
         .collect();
 
     state.conges_jour.clear();
-    if let Some(personnes) = state.cache_personnel.clone() {
-        for p in &personnes {
-            match db.conges_du_jour_pour(p.id, state.date_selectionnee) {
-                Ok(periodes) if !periodes.is_empty() => {
-                    let mut cj = CongeJour::default();
-                    for per in periodes {
-                        match per.as_str() {
-                            "jour" => {
-                                cj.matin = true;
-                                cj.aprem = true;
-                            }
-                            "matin" => cj.matin = true,
-                            "aprem" => cj.aprem = true,
-                            _ => {}
+    match db.get_conges_du_jour(state.date_selectionnee) {
+        Ok(conges_map) => {
+            for (pid, periodes) in conges_map {
+                let mut cj = CongeJour::default();
+                for per in periodes {
+                    match per.as_str() {
+                        "jour" => {
+                            cj.matin = true;
+                            cj.aprem = true;
                         }
+                        "matin" => cj.matin = true,
+                        "aprem" => cj.aprem = true,
+                        _ => {}
                     }
-                    state.conges_jour.insert(p.id, cj);
                 }
-                Ok(_) => {}
-                Err(e) => {
-                    state.message_action = format!("Chargement des congés impossible : {}", e);
-                    state.message_action_ok = false;
-                }
+                state.conges_jour.insert(pid, cj);
             }
+        }
+        Err(e) => {
+            state.message_action = format!("Chargement des congés impossible : {}", e);
+            state.message_action_ok = false;
         }
     }
 
+    let pointages_par_id: HashMap<i64, &_> = pointages
+        .iter()
+        .map(|pt| (pt.personnel_id, pt))
+        .collect();
+
     state.brouillons.clear();
     state.pointages_sauvegardes.clear();
-    if let Some(personnes) = state.cache_personnel.clone() {
-        for p in &personnes {
-            if let Some(e) = pointages.iter().find(|pt| pt.personnel_id == p.id) {
+    if let Some(ref personnes) = state.cache_personnel {
+        for p in personnes {
+            if let Some(e) = pointages_par_id.get(&p.id) {
                 let matin_ok = e.matin_arrivee.is_some() || e.matin_sortie.is_some();
                 let aprem_ok = e.apres_midi_arrivee.is_some() || e.apres_midi_sortie.is_some();
                 let pointage = PointageEnCours {
@@ -925,7 +932,7 @@ fn calendrier_gauche(ui: &mut egui::Ui, db: &Database, state: &mut PointageState
 
                 let libelle = libelle_bouton_ferie(state.ferie_jour.as_deref());
 
-                let bouton = if theme::image(ui.ctx(), "ferier.png").is_some() {
+                let bouton = if theme::image_nette(ui.ctx(), "ferier.png", 20.0, 20.0).is_some() {
                     theme::bouton_image_texte(ui, "ferier.png", libelle, 240.0, 38.0)
                 } else {
                     theme::bouton_secondaire(ui, libelle, 240.0)
@@ -973,6 +980,11 @@ fn employes_droite(
     _largeur_panneau: f32,
     hauteur_panneau: f32,
 ) {
+    if state.horaires_ref.is_none() {
+        state.horaires_ref = Some(db.get_horaires_reference());
+    }
+    let horaires_ref = state.horaires_ref.unwrap_or_default();
+
     if state.cache_personnel.is_none() {
         match db.get_personnel() {
             Ok(personnel) => {
@@ -1367,8 +1379,10 @@ fn employes_droite(
                                         &mut b.matin_arr_m,
                                         &mut b.matin_sort_h,
                                         &mut b.matin_sort_m,
-                                        8,
-                                        12,
+                                        horaires_ref.matin_arrivee,
+                                        horaires_ref.matin_sortie,
+                                        horaires_ref.limite_matin_arrivee(),
+                                        horaires_ref.limite_matin_sortie(),
                                         matin_bloque,
                                         matin_raison_ferie,
                                     );
@@ -1383,8 +1397,10 @@ fn employes_droite(
                                         &mut b.aprem_arr_m,
                                         &mut b.aprem_sort_h,
                                         &mut b.aprem_sort_m,
-                                        14,
-                                        16,
+                                        horaires_ref.aprem_arrivee,
+                                        horaires_ref.aprem_sortie,
+                                        horaires_ref.limite_aprem_arrivee(),
+                                        horaires_ref.limite_aprem_sortie(),
                                         aprem_bloque,
                                         aprem_raison_ferie,
                                     );
@@ -1401,8 +1417,10 @@ fn employes_droite(
                                     &mut b.matin_arr_m,
                                     &mut b.matin_sort_h,
                                     &mut b.matin_sort_m,
-                                    8,
-                                    12,
+                                    horaires_ref.matin_arrivee,
+                                    horaires_ref.matin_sortie,
+                                    horaires_ref.limite_matin_arrivee(),
+                                    horaires_ref.limite_matin_sortie(),
                                     matin_bloque,
                                     matin_raison_ferie,
                                 );
@@ -1418,8 +1436,10 @@ fn employes_droite(
                                     &mut b.aprem_arr_m,
                                     &mut b.aprem_sort_h,
                                     &mut b.aprem_sort_m,
-                                    14,
-                                    16,
+                                    horaires_ref.aprem_arrivee,
+                                    horaires_ref.aprem_sortie,
+                                    horaires_ref.limite_aprem_arrivee(),
+                                    horaires_ref.limite_aprem_sortie(),
                                     aprem_bloque,
                                     aprem_raison_ferie,
                                 );
@@ -1707,11 +1727,12 @@ fn champ_heure_double(
     minutes_str: &mut String,
     valeur: &mut Option<NaiveTime>,
     coche: &mut bool,
-    h_defaut: u32,
+    ref_time: NaiveTime,
 ) {
     let id_h = egui::Id::new(format!("{}_h", id_prefix));
     let id_m = egui::Id::new(format!("{}_m", id_prefix));
-    let hint_h = format!("{:02}", h_defaut);
+    let hint_h = ref_time.format("%H").to_string();
+    let hint_m = ref_time.format("%M").to_string();
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
@@ -1736,7 +1757,7 @@ fn champ_heure_double(
             egui::TextEdit::singleline(minutes_str)
                 .id(id_m)
                 .desired_width(28.0)
-                .hint_text("00")
+                .hint_text(hint_m)
                 .horizontal_align(egui::Align::Center)
                 .margin(egui::vec2(3.0, 4.0)),
         );
@@ -1799,8 +1820,10 @@ fn bloc_plage(
     arrivee_m: &mut String,
     sortie_h: &mut String,
     sortie_m: &mut String,
-    h_defaut_arr: u32,
-    h_defaut_sort: u32,
+    ref_arr: NaiveTime,
+    ref_sort: NaiveTime,
+    limite_arr: NaiveTime,
+    limite_sort: NaiveTime,
     bloque: bool,
     bloque_par_ferie: bool,
 ) {
@@ -1865,6 +1888,15 @@ fn bloc_plage(
                             .color(theme::PRIMAIRE)
                             .strong(),
                     );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "({} - {})",
+                            ref_arr.format("%H:%M"),
+                            ref_sort.format("%H:%M")
+                        ))
+                        .size(10.5)
+                        .color(theme::TEXTE_SECONDAIRE),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let reponse = ui.selectable_label(*coche, "Pointer");
                         if reponse.clicked() {
@@ -1877,14 +1909,14 @@ fn bloc_plage(
 
                 if coche_apres && !coche_avant {
                     if arrivee.is_none() {
-                        *arrivee = NaiveTime::from_hms_opt(h_defaut_arr, 0, 0);
-                        *arrivee_h = format!("{:02}", h_defaut_arr);
-                        *arrivee_m = "00".to_string();
+                        *arrivee = Some(ref_arr);
+                        *arrivee_h = ref_arr.format("%H").to_string();
+                        *arrivee_m = ref_arr.format("%M").to_string();
                     }
                     if sortie.is_none() {
-                        *sortie = NaiveTime::from_hms_opt(h_defaut_sort, 0, 0);
-                        *sortie_h = format!("{:02}", h_defaut_sort);
-                        *sortie_m = "00".to_string();
+                        *sortie = Some(ref_sort);
+                        *sortie_h = ref_sort.format("%H").to_string();
+                        *sortie_m = ref_sort.format("%M").to_string();
                     }
                 }
 
@@ -1905,7 +1937,7 @@ fn bloc_plage(
                         arrivee_m,
                         arrivee,
                         coche,
-                        h_defaut_arr,
+                        ref_arr,
                     );
 
                     ui.add_space(10.0);
@@ -1923,9 +1955,30 @@ fn bloc_plage(
                         sortie_m,
                         sortie,
                         coche,
-                        h_defaut_sort,
+                        ref_sort,
                     );
                 });
+
+                if *coche {
+                    let retard = arrivee.map(|t| t > limite_arr).unwrap_or(false);
+                    let depart_tot = sortie.map(|t| t < limite_sort).unwrap_or(false);
+                    if retard || depart_tot {
+                        ui.add_space(4.0);
+                        let mut alertes = Vec::new();
+                        if retard {
+                            alertes.push(format!("Retard (> {})", limite_arr.format("%H:%M")));
+                        }
+                        if depart_tot {
+                            alertes.push(format!("Départ anticipé (< {})", limite_sort.format("%H:%M")));
+                        }
+                        ui.label(
+                            egui::RichText::new(alertes.join("  |  "))
+                                .size(10.5)
+                                .color(theme::DANGER)
+                                .strong(),
+                        );
+                    }
+                }
             });
     });
 }

@@ -48,40 +48,24 @@ fn convertir_heure_sql(
     }
 }
 
+#[allow(dead_code)]
 pub fn note_matin_arrivee_5(t: NaiveTime) -> f64 {
-    let limite = NaiveTime::from_hms_opt(8, 15, 0).unwrap();
-    if t <= limite {
-        5.0
-    } else {
-        0.0
-    }
+    HorairesReference::default().note_matin_arrivee_5(t)
 }
 
+#[allow(dead_code)]
 pub fn note_matin_sortie_5(t: NaiveTime) -> f64 {
-    let limite = NaiveTime::from_hms_opt(11, 45, 0).unwrap();
-    if t >= limite {
-        5.0
-    } else {
-        0.0
-    }
+    HorairesReference::default().note_matin_sortie_5(t)
 }
 
+#[allow(dead_code)]
 pub fn note_aprem_arrivee_5(t: NaiveTime) -> f64 {
-    let limite = NaiveTime::from_hms_opt(14, 15, 0).unwrap();
-    if t <= limite {
-        5.0
-    } else {
-        0.0
-    }
+    HorairesReference::default().note_aprem_arrivee_5(t)
 }
 
+#[allow(dead_code)]
 pub fn note_aprem_sortie_5(t: NaiveTime) -> f64 {
-    let limite = NaiveTime::from_hms_opt(15, 45, 0).unwrap();
-    if t >= limite {
-        5.0
-    } else {
-        0.0
-    }
+    HorairesReference::default().note_aprem_sortie_5(t)
 }
 
 impl Database {
@@ -263,7 +247,11 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_conge_personnel ON Conge(PersonnelId);
             CREATE INDEX IF NOT EXISTS idx_conge_dates ON Conge(DateDebut, DateFin);
             INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('NomEntreprise','Pointage');
-            INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('WhatsappDestinataire','');",
+            INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('WhatsappDestinataire','');
+            INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('HoraireMatinArrivee','08:00');
+            INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('HoraireMatinSortie','12:00');
+            INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('HoraireApremArrivee','14:00');
+            INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('HoraireApremSortie','16:00');",
         )
         .map_err(|e| e.to_string())?;
         Ok(())
@@ -381,7 +369,11 @@ impl Database {
              CREATE INDEX IF NOT EXISTS idx_conge_personnel ON Conge(PersonnelId);
              CREATE INDEX IF NOT EXISTS idx_conge_dates ON Conge(DateDebut, DateFin);
              INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('NomEntreprise','Pointage');
-             INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('WhatsappDestinataire','');",
+             INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('WhatsappDestinataire','');
+            INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('HoraireMatinArrivee','08:00');
+            INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('HoraireMatinSortie','12:00');
+            INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('HoraireApremArrivee','14:00');
+            INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('HoraireApremSortie','16:00');",
         )
         .map_err(|e| e.to_string())?;
 
@@ -403,30 +395,31 @@ impl Database {
 
         let mut vus: HashMap<String, i64> = HashMap::new();
         let mut a_supprimer: Vec<i64> = Vec::new();
-        let mut a_renommer: Vec<(i64, String)> = Vec::new();
+        let mut a_nettoyer: Vec<(i64, String)> = Vec::new();
 
         for (id, nom) in lignes {
-            let normalise = Self::normaliser_utilisateur(&nom);
+            let propre = nom.trim().to_string();
+            let normalise = Self::normaliser_utilisateur(&propre);
             if normalise.is_empty() {
                 a_supprimer.push(id);
                 continue;
             }
-            if nom == normalise {
-                vus.entry(normalise).or_insert(id);
-            } else if vus.contains_key(&normalise) {
+            if vus.contains_key(&normalise) {
                 a_supprimer.push(id);
             } else {
-                a_renommer.push((id, normalise.clone()));
                 vus.insert(normalise, id);
+                if propre != nom {
+                    a_nettoyer.push((id, propre));
+                }
             }
         }
 
-        for (id, nouveau) in a_renommer {
+        for (id, nouveau) in a_nettoyer {
             conn.execute(
                 "UPDATE Utilisateur SET NomUtilisateur = ?1 WHERE Id = ?2",
                 params![nouveau, id],
             )
-            .map_err(|e| format!("Normalisation du compte impossible : {}", e))?;
+            .map_err(|e| format!("Nettoyage du compte impossible : {}", e))?;
         }
 
         for id in a_supprimer {
@@ -493,17 +486,27 @@ impl Database {
         Self::migrer_tables(&conn)?;
         Self::migrer_utilisateurs(&conn)?;
 
-        let existe: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM Utilisateur WHERE NomUtilisateur = ?1",
-                params![nom_normalise],
-                |r| r.get(0),
-            )
-            .map_err(|e| e.to_string())?;
+        let existe = {
+            let mut stmt = conn
+                .prepare("SELECT NomUtilisateur FROM Utilisateur")
+                .map_err(|e| e.to_string())?;
+            let iter = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            let mut trouve = false;
+            for item in iter {
+                let existant = item.map_err(|e| e.to_string())?;
+                if Self::normaliser_utilisateur(&existant) == nom_normalise {
+                    trouve = true;
+                    break;
+                }
+            }
+            trouve
+        };
 
-        if existe > 0 {
+        if existe {
             return Err(format!(
-                "Le compte '{}' existe deja dans cette base.",
+                "Le compte '{}' existe déjà dans cette base.",
                 nom_utilisateur
             ));
         }
@@ -514,7 +517,7 @@ impl Database {
         conn.execute(
             "INSERT INTO Utilisateur (NomUtilisateur, MotDePasseHash, Sel, NomComplet, Role)
              VALUES (?1, ?2, ?3, ?4, 'operateur')",
-            params![nom_normalise, hash, sel, nom_complet],
+            params![nom_utilisateur, hash, sel, nom_complet],
         )
         .map_err(|e| e.to_string())?;
 
@@ -522,7 +525,7 @@ impl Database {
 
         Ok(Utilisateur {
             id,
-            nom_utilisateur: nom_normalise,
+            nom_utilisateur: nom_utilisateur.to_string(),
             mot_de_passe_hash: hash,
             sel,
             nom_complet: nom_complet.to_string(),
@@ -564,7 +567,8 @@ impl Database {
         nom_utilisateur: &str,
         mot_de_passe: &str,
     ) -> Result<Option<Utilisateur>, String> {
-        let nom_normalise = Self::normaliser_utilisateur(nom_utilisateur.trim());
+        let nom_saisi = nom_utilisateur.trim();
+        let nom_normalise = Self::normaliser_utilisateur(nom_saisi);
         if nom_normalise.is_empty() {
             return Ok(None);
         }
@@ -586,12 +590,15 @@ impl Database {
 
         Self::migrer_utilisateurs(&conn)?;
 
-        let row = conn
-            .query_row(
-                "SELECT Id, NomUtilisateur, MotDePasseHash, Sel, NomComplet, Role
-                 FROM Utilisateur WHERE NomUtilisateur = ?1",
-                params![nom_normalise],
-                |r| {
+        let row = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT Id, NomUtilisateur, MotDePasseHash, Sel, NomComplet, Role
+                     FROM Utilisateur ORDER BY Id",
+                )
+                .map_err(|e| format!("Lecture du compte impossible : {}", e))?;
+            let iter = stmt
+                .query_map([], |r| {
                     Ok(Utilisateur {
                         id: r.get(0)?,
                         nom_utilisateur: r.get(1)?,
@@ -601,13 +608,32 @@ impl Database {
                         role: r.get(5)?,
                         date_creation: None,
                     })
-                },
-            )
-            .optional()
-            .map_err(|e| format!("Lecture du compte impossible : {}", e))?;
+                })
+                .map_err(|e| format!("Lecture du compte impossible : {}", e))?;
+            let mut trouve = None;
+            for item in iter {
+                let u = item.map_err(|e| format!("Lecture du compte impossible : {}", e))?;
+                if Self::normaliser_utilisateur(&u.nom_utilisateur) == nom_normalise {
+                    trouve = Some(u);
+                    break;
+                }
+            }
+            trouve
+        };
 
         if let Some(mut u) = row {
             if securite::verifier_mot_de_passe(mot_de_passe, &u.sel, &u.mot_de_passe_hash) {
+                if u.nom_utilisateur == nom_normalise && nom_saisi != u.nom_utilisateur {
+                    if conn
+                        .execute(
+                            "UPDATE Utilisateur SET NomUtilisateur = ?1 WHERE Id = ?2",
+                            params![nom_saisi, u.id],
+                        )
+                        .is_ok()
+                    {
+                        u.nom_utilisateur = nom_saisi.to_string();
+                    }
+                }
                 if securite::est_ancien_hash(&u.mot_de_passe_hash) {
                     let nouveau_sel = securite::generer_sel();
                     let nouveau_hash = securite::hacher_mot_de_passe(mot_de_passe, &nouveau_sel);
@@ -649,6 +675,7 @@ impl Database {
         })
     }
 
+    #[allow(dead_code)]
     pub fn mettre_a_jour_nom_complet(&self, id: i64, nom: &str) -> Result<(), String> {
         self.with_conn(|conn| {
             conn.execute(
@@ -656,6 +683,205 @@ impl Database {
                 params![nom, id],
             )
             .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+    }
+
+    pub fn mettre_a_jour_profil(
+        &self,
+        id: i64,
+        ancien_nom_utilisateur: &str,
+        nouveau_nom_utilisateur: &str,
+        nouveau_nom_complet: &str,
+    ) -> Result<String, String> {
+        let nom_complet = nouveau_nom_complet.trim();
+        if nom_complet.is_empty() {
+            return Err("Le nom complet est obligatoire.".into());
+        }
+        let nouveau_affiche = nouveau_nom_utilisateur.trim();
+        let nouveau_norm = Self::normaliser_utilisateur(nouveau_affiche);
+        if nouveau_norm.is_empty() {
+            return Err("Le nom d'utilisateur est invalide.".into());
+        }
+        let ancien_norm = Self::normaliser_utilisateur(ancien_nom_utilisateur.trim());
+
+        if nouveau_norm == ancien_norm {
+            self.with_conn(|conn| {
+                let lignes = conn
+                    .execute(
+                        "UPDATE Utilisateur SET NomComplet = ?1, NomUtilisateur = ?2 WHERE Id = ?3",
+                        params![nom_complet, nouveau_affiche, id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                if lignes == 0 {
+                    return Err("Compte introuvable.".into());
+                }
+                Ok(())
+            })?;
+            return Ok(nouveau_affiche.to_string());
+        }
+
+        let nouveau_chemin = self.chemin_pour(nouveau_affiche);
+        if nouveau_chemin.exists() {
+            return Err(format!(
+                "Le nom d'utilisateur '{}' est déjà utilisé.",
+                nouveau_affiche
+            ));
+        }
+
+        let ancien_chemin = self
+            .chemin_actif
+            .borrow()
+            .clone()
+            .ok_or_else(|| "Aucune session ouverte".to_string())?;
+
+        let suffixe = chrono::Local::now().format("%Y%m%d_%H%M%S_%f").to_string();
+        let temp_chemin = self.dossier.join(format!(
+            ".pointage_{}_{}_{}.tmp.db",
+            nouveau_norm,
+            std::process::id(),
+            suffixe
+        ));
+        let temp_str = temp_chemin.to_string_lossy().replace('\'', "''");
+
+        self.with_conn(|conn| {
+            conn.execute_batch(&format!("VACUUM INTO '{}';", temp_str))
+                .map_err(|e| format!("Création de la nouvelle base impossible : {}", e))?;
+            Ok(())
+        })?;
+
+        let maj_copie = (|| -> Result<(), String> {
+            let copie = Connection::open(&temp_chemin).map_err(|e| e.to_string())?;
+            copie
+                .execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = DELETE;")
+                .map_err(|e| e.to_string())?;
+            let lignes = copie
+                .execute(
+                    "UPDATE Utilisateur SET NomComplet = ?1, NomUtilisateur = ?2 WHERE Id = ?3",
+                    params![nom_complet, nouveau_affiche, id],
+                )
+                .map_err(|e| e.to_string())?;
+            if lignes == 0 {
+                return Err("Compte introuvable.".into());
+            }
+            let integrite: String = copie
+                .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            if integrite.to_lowercase() != "ok" {
+                return Err(format!("Vérification de la base échouée : {}", integrite));
+            }
+            Ok(())
+        })();
+
+        if let Err(e) = maj_copie {
+            let _ = std::fs::remove_file(&temp_chemin);
+            return Err(e);
+        }
+
+        if let Err(e) = std::fs::rename(&temp_chemin, &nouveau_chemin) {
+            let _ = std::fs::remove_file(&temp_chemin);
+            return Err(format!("Impossible de créer le nouveau fichier de compte : {}", e));
+        }
+
+        self.fermer_session();
+
+        let mut erreur_suppression = None;
+        for _ in 0..8 {
+            if !ancien_chemin.exists() {
+                erreur_suppression = None;
+                break;
+            }
+            match std::fs::remove_file(&ancien_chemin) {
+                Ok(()) => {
+                    erreur_suppression = None;
+                    break;
+                }
+                Err(e) => {
+                    erreur_suppression = Some(e.to_string());
+                    thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+        }
+
+        if let Some(err) = erreur_suppression {
+            let _ = std::fs::remove_file(&nouveau_chemin);
+            let _ = self.ouvrir_session(&ancien_norm);
+            return Err(format!(
+                "Impossible de remplacer l'ancien fichier de compte : {}",
+                err
+            ));
+        }
+
+        let wal_ancien = PathBuf::from(format!("{}-wal", ancien_chemin.to_string_lossy()));
+        let shm_ancien = PathBuf::from(format!("{}-shm", ancien_chemin.to_string_lossy()));
+        let _ = std::fs::remove_file(wal_ancien);
+        let _ = std::fs::remove_file(shm_ancien);
+
+        self.ouvrir_session(nouveau_affiche)?;
+        Ok(nouveau_affiche.to_string())
+    }
+
+    fn lire_parametre_heure(conn: &Connection, cle: &str, defaut: NaiveTime) -> NaiveTime {
+        conn.query_row(
+            "SELECT Valeur FROM Parametre WHERE Cle = ?1",
+            params![cle],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .flatten()
+        .and_then(|s| {
+            let s = s.trim();
+            NaiveTime::parse_from_str(s, "%H:%M")
+                .or_else(|_| NaiveTime::parse_from_str(s, "%H:%M:%S"))
+                .ok()
+        })
+        .unwrap_or(defaut)
+    }
+
+    fn query_horaires_reference(conn: &Connection) -> HorairesReference {
+        let def = HorairesReference::default();
+        HorairesReference {
+            matin_arrivee: Self::lire_parametre_heure(conn, "HoraireMatinArrivee", def.matin_arrivee),
+            matin_sortie: Self::lire_parametre_heure(conn, "HoraireMatinSortie", def.matin_sortie),
+            aprem_arrivee: Self::lire_parametre_heure(conn, "HoraireApremArrivee", def.aprem_arrivee),
+            aprem_sortie: Self::lire_parametre_heure(conn, "HoraireApremSortie", def.aprem_sortie),
+        }
+    }
+
+    pub fn get_horaires_reference(&self) -> HorairesReference {
+        self.with_conn(|conn| Ok(Self::query_horaires_reference(conn)))
+            .unwrap_or_default()
+    }
+
+    pub fn set_horaires_reference(&self, h: &HorairesReference) -> Result<(), String> {
+        if h.matin_sortie <= h.matin_arrivee {
+            return Err("La sortie du matin doit être postérieure à l'arrivée du matin.".into());
+        }
+        if h.aprem_sortie <= h.aprem_arrivee {
+            return Err("La sortie de l'après-midi doit être postérieure à l'arrivée de l'après-midi.".into());
+        }
+        if h.aprem_arrivee < h.matin_sortie {
+            return Err("L'arrivée de l'après-midi ne peut pas être antérieure à la sortie du matin.".into());
+        }
+        self.with_conn(|conn| {
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            let paires = [
+                ("HoraireMatinArrivee", h.matin_arrivee.format("%H:%M").to_string()),
+                ("HoraireMatinSortie", h.matin_sortie.format("%H:%M").to_string()),
+                ("HoraireApremArrivee", h.aprem_arrivee.format("%H:%M").to_string()),
+                ("HoraireApremSortie", h.aprem_sortie.format("%H:%M").to_string()),
+            ];
+            for (cle, val) in paires {
+                tx.execute(
+                    "INSERT INTO Parametre (Cle, Valeur) VALUES (?1, ?2)
+                     ON CONFLICT(Cle) DO UPDATE SET Valeur = excluded.Valeur",
+                    params![cle, val],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
             Ok(())
         })
     }
@@ -823,6 +1049,32 @@ impl Database {
         fin: NaiveDate,
     ) -> Result<Vec<EnregistrementPointage>, String> {
         self.with_conn(|conn| Self::query_pointages_periode(conn, debut, fin))
+    }
+
+    pub fn get_pointages_periode_personnel(
+        &self,
+        personnel_id: i64,
+        debut: NaiveDate,
+        fin: NaiveDate,
+    ) -> Result<Vec<EnregistrementPointage>, String> {
+        self.with_conn(|conn| {
+            let sql = format!(
+                "{} WHERE ep.PersonnelId = ?1 AND ep.DatePointage BETWEEN ?2 AND ?3 ORDER BY ep.DatePointage DESC",
+                Self::SELECT_POINTAGE
+            );
+            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+            let iter = stmt
+                .query_map(
+                    params![
+                        personnel_id,
+                        debut.format("%Y-%m-%d").to_string(),
+                        fin.format("%Y-%m-%d").to_string()
+                    ],
+                    Self::lire_pointage,
+                )
+                .map_err(|e| e.to_string())?;
+            iter.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        })
     }
 
     fn query_pointages_periode(
@@ -1202,6 +1454,33 @@ impl Database {
         })
     }
 
+    pub fn get_conges_du_jour(
+        &self,
+        date: NaiveDate,
+    ) -> Result<HashMap<i64, Vec<String>>, String> {
+        self.with_conn(|conn| {
+            let date_str = date.format("%Y-%m-%d").to_string();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT PersonnelId, Periode FROM Conge
+                     WHERE DateDebut <= ?1 AND DateFin >= ?1",
+                )
+                .map_err(|e| e.to_string())?;
+            let iter = stmt
+                .query_map(params![date_str], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(|e| e.to_string())?;
+            let mut map: HashMap<i64, Vec<String>> = HashMap::new();
+            for item in iter {
+                let (pid, per) = item.map_err(|e| e.to_string())?;
+                map.entry(pid).or_default().push(per);
+            }
+            Ok(map)
+        })
+    }
+
+    #[allow(dead_code)]
     pub fn conges_du_jour_pour(
         &self,
         personnel_id: i64,
@@ -1474,6 +1753,7 @@ impl Database {
         let pointages = Self::query_pointages_periode(conn, debut, fin)?;
         let feries = Self::charger_feries_par_date(conn, debut, fin)?;
         let conges = Self::charger_conges_par_date(conn, debut, fin)?;
+        let horaires = Self::query_horaires_reference(conn);
 
         let mut resultats = Vec::with_capacity(personnel.len());
 
@@ -1534,10 +1814,10 @@ impl Database {
                     if pt.matin_arrivee.is_some() || pt.matin_sortie.is_some() {
                         a_pointe_periode_valide = true;
                         if let Some(t) = pt.matin_arrivee {
-                            points += note_matin_arrivee_5(t);
+                            points += horaires.note_matin_arrivee_5(t);
                         }
                         if let Some(t) = pt.matin_sortie {
-                            points += note_matin_sortie_5(t);
+                            points += horaires.note_matin_sortie_5(t);
                         }
                     }
                 }
@@ -1547,10 +1827,10 @@ impl Database {
                     if pt.apres_midi_arrivee.is_some() || pt.apres_midi_sortie.is_some() {
                         a_pointe_periode_valide = true;
                         if let Some(t) = pt.apres_midi_arrivee {
-                            points += note_aprem_arrivee_5(t);
+                            points += horaires.note_aprem_arrivee_5(t);
                         }
                         if let Some(t) = pt.apres_midi_sortie {
-                            points += note_aprem_sortie_5(t);
+                            points += horaires.note_aprem_sortie_5(t);
                         }
                     }
                 }
@@ -2355,11 +2635,19 @@ impl Database {
                         [],
                     )
                     .map_err(|e| e.to_string())?;
-                    conn.execute(
-                        "INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('WhatsappDestinataire','')",
-                        [],
-                    )
-                    .map_err(|e| e.to_string())?;
+                    for (cle, val) in [
+                        ("WhatsappDestinataire", ""),
+                        ("HoraireMatinArrivee", "08:00"),
+                        ("HoraireMatinSortie", "12:00"),
+                        ("HoraireApremArrivee", "14:00"),
+                        ("HoraireApremSortie", "16:00"),
+                    ] {
+                        conn.execute(
+                            "INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES (?1, ?2)",
+                            params![cle, val],
+                        )
+                        .map_err(|e| e.to_string())?;
+                    }
                 }
 
                 let max_personnel: i64 = conn
