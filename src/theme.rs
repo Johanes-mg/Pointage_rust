@@ -527,3 +527,51 @@ fn decoder_bmp_32(data: &[u8], w: u32) -> Option<egui::IconData> {
         height: h,
     })
 }
+pub fn bouton_image_texte_bleu(
+    ui: &mut egui::Ui,
+    fichier_image: &str,
+    texte: &str,
+    largeur: f32,
+    hauteur: f32,
+) -> bool {
+    let ctx = ui.ctx().clone();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(largeur, hauteur), egui::Sense::click());
+
+    let fond = if resp.hovered() {
+        Color32::from_rgb(0, 102, 178)
+    } else {
+        ACCENT
+    };
+
+    let painter = ui.painter();
+    painter.rect_filled(rect, r_md(), fond);
+
+    let mut x = rect.left() + 14.0;
+    if let Some(tex) = image(&ctx, fichier_image) {
+        let img_size = egui::vec2(20.0, 20.0);
+        let img_rect = egui::Rect::from_min_size(
+            egui::pos2(x, rect.center().y - img_size.y / 2.0),
+            img_size,
+        );
+        painter.image(
+            tex.id(),
+            img_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        x += img_size.x + 10.0;
+    }
+
+    painter.text(
+        egui::pos2(x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        texte,
+        FontId::proportional(13.0),
+        Color32::WHITE,
+    );
+
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}

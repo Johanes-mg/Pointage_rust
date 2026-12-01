@@ -120,13 +120,6 @@ impl BilanState {
 }
 
 pub fn afficher(ui: &mut egui::Ui, db: &Database, state: &mut BilanState) {
-    ui.label(
-        egui::RichText::new("Bilan")
-            .size(22.0)
-            .color(theme::PRIMAIRE)
-            .strong(),
-    );
-    ui.add_space(16.0);
 
     if state.cache_personnel.is_none() {
         match db.get_personnel() {
@@ -647,7 +640,10 @@ fn est_week_end(d: NaiveDate) -> bool {
 fn ferie_jour_entier(feries: &HashMap<u32, Vec<String>>, jour: u32) -> bool {
     feries
         .get(&jour)
-        .map(|v| v.iter().any(|p| p == "jour"))
+        .map(|v| {
+            v.iter().any(|p| p == "jour")
+                || (v.iter().any(|p| p == "matin") && v.iter().any(|p| p == "aprem"))
+        })
         .unwrap_or(false)
 }
 

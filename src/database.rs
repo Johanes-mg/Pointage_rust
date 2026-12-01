@@ -262,7 +262,8 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_ferie_date ON JourFerie(DatePointage);
             CREATE INDEX IF NOT EXISTS idx_conge_personnel ON Conge(PersonnelId);
             CREATE INDEX IF NOT EXISTS idx_conge_dates ON Conge(DateDebut, DateFin);
-            INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('NomEntreprise','Pointage');",
+            INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('NomEntreprise','Pointage');
+            INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('WhatsappDestinataire','');",
         )
         .map_err(|e| e.to_string())?;
         Ok(())
@@ -371,6 +372,19 @@ impl Database {
             }
         }
 
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_pointage_date ON EnregistrementPointage(DatePointage);
+             CREATE INDEX IF NOT EXISTS idx_pointage_personnel ON EnregistrementPointage(PersonnelId);
+             CREATE INDEX IF NOT EXISTS idx_pointage_perso_date ON EnregistrementPointage(PersonnelId, DatePointage);
+             CREATE INDEX IF NOT EXISTS idx_personnel_nom ON Personnel(Nom, Prenom);
+             CREATE INDEX IF NOT EXISTS idx_ferie_date ON JourFerie(DatePointage);
+             CREATE INDEX IF NOT EXISTS idx_conge_personnel ON Conge(PersonnelId);
+             CREATE INDEX IF NOT EXISTS idx_conge_dates ON Conge(DateDebut, DateFin);
+             INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('NomEntreprise','Pointage');
+             INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('WhatsappDestinataire','');",
+        )
+        .map_err(|e| e.to_string())?;
+
         Ok(())
     }
 
@@ -399,13 +413,11 @@ impl Database {
             }
             if nom == normalise {
                 vus.entry(normalise).or_insert(id);
+            } else if vus.contains_key(&normalise) {
+                a_supprimer.push(id);
             } else {
-                if vus.contains_key(&normalise) {
-                    a_supprimer.push(id);
-                } else {
-                    a_renommer.push((id, normalise.clone()));
-                    vus.insert(normalise, id);
-                }
+                a_renommer.push((id, normalise.clone()));
+                vus.insert(normalise, id);
             }
         }
 
@@ -616,32 +628,24 @@ impl Database {
     pub fn changer_mot_de_passe(
         &self,
         utilisateur_id: i64,
-        ancien: &str,
         nouveau: &str,
-    ) -> Result<bool, String> {
+    ) -> Result<(), String> {
         if nouveau.chars().count() < 8 {
             return Err("Le nouveau mot de passe doit contenir au moins 8 caractères.".into());
         }
         self.with_conn(|conn| {
-            let (hash, sel): (String, String) = conn
-                .query_row(
-                    "SELECT MotDePasseHash, Sel FROM Utilisateur WHERE Id = ?1",
-                    params![utilisateur_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .map_err(|e| e.to_string())?;
-
-            if !securite::verifier_mot_de_passe(ancien, &sel, &hash) {
-                return Ok(false);
-            }
             let nsel = securite::generer_sel();
             let nhash = securite::hacher_mot_de_passe(nouveau, &nsel);
-            conn.execute(
-                "UPDATE Utilisateur SET MotDePasseHash = ?1, Sel = ?2 WHERE Id = ?3",
-                params![nhash, nsel, utilisateur_id],
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(true)
+            let lignes = conn
+                .execute(
+                    "UPDATE Utilisateur SET MotDePasseHash = ?1, Sel = ?2 WHERE Id = ?3",
+                    params![nhash, nsel, utilisateur_id],
+                )
+                .map_err(|e| e.to_string())?;
+            if lignes == 0 {
+                return Err("Compte introuvable.".into());
+            }
+            Ok(())
         })
     }
 
@@ -650,6 +654,31 @@ impl Database {
             conn.execute(
                 "UPDATE Utilisateur SET NomComplet = ?1 WHERE Id = ?2",
                 params![nom, id],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+    }
+
+    pub fn get_parametre(&self, cle: &str) -> Result<Option<String>, String> {
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT Valeur FROM Parametre WHERE Cle = ?1",
+                params![cle],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(|opt| opt.flatten())
+            .map_err(|e| e.to_string())
+        })
+    }
+
+    pub fn set_parametre(&self, cle: &str, valeur: &str) -> Result<(), String> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO Parametre (Cle, Valeur) VALUES (?1, ?2)
+                 ON CONFLICT(Cle) DO UPDATE SET Valeur = excluded.Valeur",
+                params![cle, valeur],
             )
             .map_err(|e| e.to_string())?;
             Ok(())
@@ -829,10 +858,14 @@ impl Database {
         observation: Option<String>,
     ) -> Result<(), String> {
         if let (Some(arrivee), Some(sortie)) = (matin_arrivee, matin_sortie) {
-            if sortie < arrivee { return Err("La sortie du matin doit être postérieure ou égale à l'arrivée.".into()); }
+            if sortie < arrivee {
+                return Err("La sortie du matin doit être postérieure ou égale à l'arrivée.".into());
+            }
         }
         if let (Some(arrivee), Some(sortie)) = (aprem_arrivee, aprem_sortie) {
-            if sortie < arrivee { return Err("La sortie de l'après-midi doit être postérieure ou égale à l'arrivée.".into()); }
+            if sortie < arrivee {
+                return Err("La sortie de l'après-midi doit être postérieure ou égale à l'arrivée.".into());
+            }
         }
         self.with_conn(|conn| {
             let fmt = |t: Option<NaiveTime>| t.map(|x| x.format("%H:%M:%S").to_string());
@@ -1273,7 +1306,7 @@ impl Database {
                                  THEN COALESCE(strftime('%s', ep.ApresMidiSortie) - strftime('%s', ep.ApresMidiArrivee), 0)
                                  ELSE 0 END
                         ),
-                        AVG(strftime('%s', ep.MatinArrivee))
+                        AVG(CASE WHEN ep.MatinArrivee IS NOT NULL THEN strftime('%s', ep.MatinArrivee) END)
                  FROM Personnel p
                  LEFT JOIN EnregistrementPointage ep
                      ON ep.PersonnelId = p.Id AND ep.DatePointage BETWEEN ?1 AND ?2
@@ -1294,7 +1327,7 @@ impl Database {
                     let total_heures = sec_total.map(|s| s / 3600.0).unwrap_or(0.0);
                     let moyenne_arrivee = moy
                         .map(|s| {
-                            let t = s as i64 % 86400;
+                            let t = s.round() as i64 % 86400;
                             format!("{:02}:{:02}", t / 3600, (t % 3600) / 60)
                         })
                         .unwrap_or_else(|| "-".into());
@@ -1385,7 +1418,10 @@ impl Database {
     fn ferie_entier(feries: &HashMap<NaiveDate, Vec<String>>, date: NaiveDate) -> bool {
         feries
             .get(&date)
-            .map(|v| v.iter().any(|p| p == "jour"))
+            .map(|v| {
+                v.iter().any(|p| p == "jour")
+                    || (v.iter().any(|p| p == "matin") && v.iter().any(|p| p == "aprem"))
+            })
             .unwrap_or(false)
     }
 
@@ -1447,8 +1483,7 @@ impl Database {
             while date <= fin {
                 let weekend = matches!(date.weekday(), Weekday::Sat | Weekday::Sun);
                 let avant_arrivee = p.date_arrivee.map(|d| date < d).unwrap_or(false);
-                let (conge_matin, conge_aprem) =
-                    Self::periode_conges(&conges, p.id, date);
+                let (conge_matin, conge_aprem) = Self::periode_conges(&conges, p.id, date);
                 if !weekend
                     && !avant_arrivee
                     && !Self::ferie_entier(&feries, date)
@@ -1474,8 +1509,7 @@ impl Database {
                     continue;
                 }
 
-                let (conge_matin, conge_aprem) =
-                    Self::periode_conges(&conges, p.id, date);
+                let (conge_matin, conge_aprem) = Self::periode_conges(&conges, p.id, date);
                 if conge_matin && conge_aprem {
                     continue;
                 }
@@ -1493,32 +1527,35 @@ impl Database {
 
                 let mut points = 0.0;
                 let mut points_max = 0.0;
+                let mut a_pointe_periode_valide = false;
 
-                if !matin_bloque
-                    && (pt.matin_arrivee.is_some() || pt.matin_sortie.is_some())
-                {
+                if !matin_bloque {
                     points_max += 10.0;
-                    if let Some(t) = pt.matin_arrivee {
-                        points += note_matin_arrivee_5(t);
-                    }
-                    if let Some(t) = pt.matin_sortie {
-                        points += note_matin_sortie_5(t);
+                    if pt.matin_arrivee.is_some() || pt.matin_sortie.is_some() {
+                        a_pointe_periode_valide = true;
+                        if let Some(t) = pt.matin_arrivee {
+                            points += note_matin_arrivee_5(t);
+                        }
+                        if let Some(t) = pt.matin_sortie {
+                            points += note_matin_sortie_5(t);
+                        }
                     }
                 }
 
-                if !aprem_bloque
-                    && (pt.apres_midi_arrivee.is_some() || pt.apres_midi_sortie.is_some())
-                {
+                if !aprem_bloque {
                     points_max += 10.0;
-                    if let Some(t) = pt.apres_midi_arrivee {
-                        points += note_aprem_arrivee_5(t);
-                    }
-                    if let Some(t) = pt.apres_midi_sortie {
-                        points += note_aprem_sortie_5(t);
+                    if pt.apres_midi_arrivee.is_some() || pt.apres_midi_sortie.is_some() {
+                        a_pointe_periode_valide = true;
+                        if let Some(t) = pt.apres_midi_arrivee {
+                            points += note_aprem_arrivee_5(t);
+                        }
+                        if let Some(t) = pt.apres_midi_sortie {
+                            points += note_aprem_sortie_5(t);
+                        }
                     }
                 }
 
-                if points_max > 0.0 {
+                if points_max > 0.0 && a_pointe_periode_valide {
                     somme += (points / points_max) * 20.0;
                     jours_evalues += 1;
                 }
@@ -1649,7 +1686,10 @@ impl Database {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
         }
-        if let (Some(actif), Ok(dest_canon)) = (self.chemin_actif.borrow().clone(), std::fs::canonicalize(&dest_path)) {
+        if let (Some(actif), Ok(dest_canon)) = (
+            self.chemin_actif.borrow().clone(),
+            std::fs::canonicalize(&dest_path),
+        ) {
             if let Ok(actif_canon) = std::fs::canonicalize(actif) {
                 if actif_canon == dest_canon {
                     return Err("Choisissez un autre fichier : l'export ne peut pas écraser la base actuellement ouverte.".into());
@@ -1657,7 +1697,11 @@ impl Database {
             }
         }
         let suffixe = chrono::Local::now().format("%Y%m%d_%H%M%S_%f").to_string();
-        let nom = dest_path.file_name().and_then(|n| n.to_str()).unwrap_or("pointage.db").to_string();
+        let nom = dest_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("pointage.db")
+            .to_string();
         let mut temp_path = dest_path.clone();
         temp_path.set_file_name(format!(".{}.{}.{}.tmp.db", nom, std::process::id(), suffixe));
         let temp_str = temp_path.to_string_lossy().replace('\'', "''");
@@ -1668,17 +1712,36 @@ impl Database {
         })?;
         let nettoyage = (|| -> Result<(), String> {
             let copie = Connection::open(&temp_path).map_err(|e| e.to_string())?;
-            copie.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;")
-                .map_err(|e| format!("Préparation du nettoyage de la sauvegarde impossible : {}", e))?;
-            copie.execute_batch("DROP TABLE IF EXISTS Utilisateur;")
+            copie
+                .execute_batch("PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;")
+                .map_err(|e| {
+                    format!(
+                        "Préparation du nettoyage de la sauvegarde impossible : {}",
+                        e
+                    )
+                })?;
+            copie
+                .execute_batch("DROP TABLE IF EXISTS Utilisateur;")
                 .map_err(|e| format!("Impossible d'exclure les comptes de la sauvegarde : {}", e))?;
-            copie.execute("DELETE FROM sqlite_sequence WHERE name = 'Utilisateur'", [])
+            copie
+                .execute("DELETE FROM sqlite_sequence WHERE name = 'Utilisateur'", [])
                 .map_err(|e| e.to_string())?;
-            copie.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
-                .map_err(|e| format!("Nettoyage physique des données de compte impossible : {}", e))?;
-            let integrite: String = copie.query_row("PRAGMA integrity_check", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+            copie
+                .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+                .map_err(|e| {
+                    format!(
+                        "Nettoyage physique des données de compte impossible : {}",
+                        e
+                    )
+                })?;
+            let integrite: String = copie
+                .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
             if integrite.to_lowercase() != "ok" {
-                return Err(format!("La vérification d'intégrité de la sauvegarde a échoué : {}", integrite));
+                return Err(format!(
+                    "La vérification d'intégrité de la sauvegarde a échoué : {}",
+                    integrite
+                ));
             }
             Ok(())
         })();
@@ -1689,15 +1752,22 @@ impl Database {
         let ancien = if dest_path.exists() {
             let mut backup = dest_path.clone();
             backup.set_file_name(format!("{}.{}.previous", nom, suffixe));
-            std::fs::rename(&dest_path, &backup).map_err(|e| format!("Impossible de protéger l'ancien export : {}", e))?;
+            std::fs::rename(&dest_path, &backup)
+                .map_err(|e| format!("Impossible de protéger l'ancien export : {}", e))?;
             Some(backup)
-        } else { None };
+        } else {
+            None
+        };
         if let Err(e) = std::fs::rename(&temp_path, &dest_path) {
-            if let Some(ref backup) = ancien { let _ = std::fs::rename(backup, &dest_path); }
+            if let Some(ref backup) = ancien {
+                let _ = std::fs::rename(backup, &dest_path);
+            }
             let _ = std::fs::remove_file(&temp_path);
             return Err(format!("Impossible de finaliser l'export : {}", e));
         }
-        if let Some(backup) = ancien { let _ = std::fs::remove_file(backup); }
+        if let Some(backup) = ancien {
+            let _ = std::fs::remove_file(backup);
+        }
         Ok(())
     }
 
@@ -1730,13 +1800,27 @@ impl Database {
         })?;
         let nettoyage = (|| -> Result<(), String> {
             let copie = Connection::open(&chemin_backup).map_err(|e| e.to_string())?;
-            copie.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;")
-                .map_err(|e| format!("Préparation du nettoyage de la sauvegarde locale impossible : {}", e))?;
-            copie.execute_batch("DROP TABLE IF EXISTS Utilisateur;")
-                .map_err(|e| format!("Impossible d'exclure les comptes de la sauvegarde locale : {}", e))?;
-            copie.execute("DELETE FROM sqlite_sequence WHERE name = 'Utilisateur'", [])
+            copie
+                .execute_batch("PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;")
+                .map_err(|e| {
+                    format!(
+                        "Préparation du nettoyage de la sauvegarde locale impossible : {}",
+                        e
+                    )
+                })?;
+            copie
+                .execute_batch("DROP TABLE IF EXISTS Utilisateur;")
+                .map_err(|e| {
+                    format!(
+                        "Impossible d'exclure les comptes de la sauvegarde locale : {}",
+                        e
+                    )
+                })?;
+            copie
+                .execute("DELETE FROM sqlite_sequence WHERE name = 'Utilisateur'", [])
                 .map_err(|e| e.to_string())?;
-            copie.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+            copie
+                .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
                 .map_err(|e| format!("Nettoyage physique de la sauvegarde impossible : {}", e))?;
             let integrite: String = copie
                 .query_row("PRAGMA integrity_check", [], |r| r.get(0))
@@ -1921,10 +2005,20 @@ impl Database {
                     let matin_sortie: Option<String> = r.get(4)?;
                     let apres_midi_arrivee: Option<String> = r.get(5)?;
                     let apres_midi_sortie: Option<String> = r.get(6)?;
-                    convertir_heure_sql(matin_arrivee.clone(), 3)?;
-                    convertir_heure_sql(matin_sortie.clone(), 4)?;
-                    convertir_heure_sql(apres_midi_arrivee.clone(), 5)?;
-                    convertir_heure_sql(apres_midi_sortie.clone(), 6)?;
+                    let ma = convertir_heure_sql(matin_arrivee.clone(), 3)?;
+                    let ms = convertir_heure_sql(matin_sortie.clone(), 4)?;
+                    let aa = convertir_heure_sql(apres_midi_arrivee.clone(), 5)?;
+                    let as_ = convertir_heure_sql(apres_midi_sortie.clone(), 6)?;
+                    if let (Some(a), Some(s)) = (ma, ms) {
+                        if s < a {
+                            return Err(rusqlite::Error::InvalidQuery);
+                        }
+                    }
+                    if let (Some(a), Some(s)) = (aa, as_) {
+                        if s < a {
+                            return Err(rusqlite::Error::InvalidQuery);
+                        }
+                    }
                     Ok((
                         r.get(0)?, r.get(1)?, date, matin_arrivee,
                         matin_sortie, apres_midi_arrivee, apres_midi_sortie, r.get(7)?,
@@ -2010,19 +2104,34 @@ impl Database {
             conn.execute_batch("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
 
             let resultat = (|| -> Result<(), String> {
-                let ids_personnel_locaux: HashSet<i64> = {
+                let mut personnel_locaux_par_identite: HashMap<(String, String, Option<String>), i64> =
+                    HashMap::new();
+                let mut ids_personnel_locaux: HashSet<i64> = HashSet::new();
+                {
                     let mut stmt = conn
-                        .prepare("SELECT Id FROM Personnel")
+                        .prepare("SELECT Id, Nom, Prenom, Matricule FROM Personnel")
                         .map_err(|e| e.to_string())?;
                     let iter = stmt
-                        .query_map([], |r| r.get::<_, i64>(0))
+                        .query_map([], |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, Option<String>>(3)?,
+                            ))
+                        })
                         .map_err(|e| e.to_string())?;
-                    let mut set = HashSet::new();
                     for item in iter {
-                        set.insert(item.map_err(|e| e.to_string())?);
+                        let (id, nom, prenom, matricule) = item.map_err(|e| e.to_string())?;
+                        ids_personnel_locaux.insert(id);
+                        let cle = (
+                            nom.trim().to_lowercase(),
+                            prenom.trim().to_lowercase(),
+                            matricule.map(|m| m.trim().to_lowercase()).filter(|m| !m.is_empty()),
+                        );
+                        personnel_locaux_par_identite.entry(cle).or_insert(id);
                     }
-                    set
-                };
+                }
 
                 let mut cles_pointage_locales: HashSet<(i64, String)> = {
                     let mut stmt = conn
@@ -2052,19 +2161,6 @@ impl Database {
                     set
                 };
 
-                let mut ids_conge_locaux: HashSet<i64> = {
-                    let mut stmt = conn
-                        .prepare("SELECT Id FROM Conge")
-                        .map_err(|e| e.to_string())?;
-                    let iter = stmt
-                        .query_map([], |r| r.get::<_, i64>(0))
-                        .map_err(|e| e.to_string())?;
-                    let mut set = HashSet::new();
-                    for item in iter {
-                        set.insert(item.map_err(|e| e.to_string())?);
-                    }
-                    set
-                };
                 let mut cles_conge_locales: HashSet<(i64, String, String, String)> = {
                     let mut stmt = conn
                         .prepare("SELECT PersonnelId, DateDebut, DateFin, Periode FROM Conge")
@@ -2100,33 +2196,57 @@ impl Database {
                     set
                 };
 
+                let mut map_id_personnel: HashMap<i64, i64> = HashMap::new();
                 let mut ids_personnel_effectifs: HashSet<i64> = ids_personnel_locaux.clone();
 
                 {
-                    let mut stmt = conn
+                    let mut stmt_avec_id = conn
                         .prepare(
                             "INSERT INTO Personnel
                              (Id, Nom, Prenom, Matricule, Telephone, Adresse, Email, Statut, Grade, SituationFamiliale, DateArrivee)
                              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
                         )
                         .map_err(|e| e.to_string())?;
+                    let mut stmt_sans_id = conn
+                        .prepare(
+                            "INSERT INTO Personnel
+                             (Nom, Prenom, Matricule, Telephone, Adresse, Email, Statut, Grade, SituationFamiliale, DateArrivee)
+                             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                        )
+                        .map_err(|e| e.to_string())?;
+
                     for p in &personnel {
-                        if ids_personnel_locaux.contains(&p.0) {
-                            let identique: i64 = conn.query_row(
-                                "SELECT COUNT(*) FROM Personnel WHERE Id=?1 AND Nom=?2 AND Prenom=?3 AND Matricule IS ?4 AND Telephone IS ?5 AND Adresse IS ?6 AND Email IS ?7 AND Statut IS ?8 AND Grade IS ?9 AND SituationFamiliale IS ?10 AND DateArrivee IS ?11",
-                                params![p.0, p.1, p.2, p.3, p.4, p.5, p.6, p.7, p.8, p.9, p.10],
-                                |r| r.get(0),
-                            ).map_err(|e| e.to_string())?;
-                            if identique == 0 {
-                                return Err(format!("Conflit sur l'identifiant employé {} : les deux bases associent cet identifiant à des informations différentes. Aucune donnée n'a été importée.", p.0));
-                            }
+                        let cle_identite = (
+                            p.1.trim().to_lowercase(),
+                            p.2.trim().to_lowercase(),
+                            p.3.as_ref().map(|m| m.trim().to_lowercase()).filter(|m| !m.is_empty()),
+                        );
+
+                        if let Some(&id_existant) = personnel_locaux_par_identite.get(&cle_identite) {
+                            map_id_personnel.insert(p.0, id_existant);
                             continue;
                         }
-                        stmt.execute(params![
-                            p.0, p.1, p.2, p.3, p.4, p.5, p.6, p.7, p.8, p.9, p.10
-                        ])
-                        .map_err(|e| e.to_string())?;
-                        ids_personnel_effectifs.insert(p.0);
+
+                        if ids_personnel_effectifs.contains(&p.0) {
+                            stmt_sans_id
+                                .execute(params![
+                                    p.1, p.2, p.3, p.4, p.5, p.6, p.7, p.8, p.9, p.10
+                                ])
+                                .map_err(|e| e.to_string())?;
+                            let nouvel_id = conn.last_insert_rowid();
+                            ids_personnel_effectifs.insert(nouvel_id);
+                            personnel_locaux_par_identite.insert(cle_identite, nouvel_id);
+                            map_id_personnel.insert(p.0, nouvel_id);
+                        } else {
+                            stmt_avec_id
+                                .execute(params![
+                                    p.0, p.1, p.2, p.3, p.4, p.5, p.6, p.7, p.8, p.9, p.10
+                                ])
+                                .map_err(|e| e.to_string())?;
+                            ids_personnel_effectifs.insert(p.0);
+                            personnel_locaux_par_identite.insert(cle_identite, p.0);
+                            map_id_personnel.insert(p.0, p.0);
+                        }
                     }
                 }
 
@@ -2134,49 +2254,44 @@ impl Database {
                     let mut stmt = conn
                         .prepare(
                             "INSERT INTO EnregistrementPointage
-                             (Id, PersonnelId, DatePointage,
+                             (PersonnelId, DatePointage,
                               MatinArrivee, MatinSortie, ApresMidiArrivee, ApresMidiSortie, Observation)
-                             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                             VALUES (?1,?2,?3,?4,?5,?6,?7)",
                         )
                         .map_err(|e| e.to_string())?;
                     for pt in &pointages {
-                        if !ids_personnel_effectifs.contains(&pt.1) {
-                            return Err(format!(
-                                "Le pointage {} référence un employé absent de la base source. Import annulé.",
-                                pt.0
-                            ));
-                        }
-                        let cle = (pt.1, pt.2.clone());
-                        if cles_pointage_locales.contains(&cle) {
-                            let identique: i64 = conn.query_row(
-                                "SELECT COUNT(*) FROM EnregistrementPointage WHERE PersonnelId=?1 AND DatePointage=?2 AND MatinArrivee IS ?3 AND MatinSortie IS ?4 AND ApresMidiArrivee IS ?5 AND ApresMidiSortie IS ?6 AND Observation IS ?7",
-                                params![pt.1, pt.2, pt.3, pt.4, pt.5, pt.6, pt.7],
-                                |r| r.get(0),
-                            ).map_err(|e| e.to_string())?;
-                            if identique == 0 {
-                                return Err(format!("Conflit de pointage pour l'employé {} à la date {} : les deux bases contiennent des horaires différents. Aucune donnée n'a été importée.", pt.1, pt.2));
+                        let pid_cible = match map_id_personnel.get(&pt.1).copied() {
+                            Some(id) => id,
+                            None => {
+                                return Err(format!(
+                                    "Le pointage {} référence un employé absent de la base source. Import annulé.",
+                                    pt.0
+                                ));
                             }
+                        };
+                        let cle = (pid_cible, pt.2.clone());
+                        if cles_pointage_locales.contains(&cle) {
                             continue;
                         }
                         stmt.execute(params![
-                            pt.0, pt.1, pt.2, pt.3, pt.4, pt.5, pt.6, pt.7
-                        ]).map_err(|e| format!("Import du pointage {} impossible : {}", pt.0, e))?;
+                            pid_cible, pt.2, pt.3, pt.4, pt.5, pt.6, pt.7
+                        ])
+                        .map_err(|e| format!("Import du pointage {} impossible : {}", pt.0, e))?;
                         cles_pointage_locales.insert(cle);
                     }
                 }
 
                 {
                     let mut stmt = conn
-                        .prepare(
-                            "INSERT INTO JourFerie (Id, DatePointage, Periode) VALUES (?1,?2,?3)",
-                        )
+                        .prepare("INSERT INTO JourFerie (DatePointage, Periode) VALUES (?1,?2)")
                         .map_err(|e| e.to_string())?;
                     for f in &feries {
                         let cle = (f.1.clone(), f.2.clone());
                         if cles_ferie_locales.contains(&cle) {
                             continue;
                         }
-                        stmt.execute(params![f.0, f.1, f.2]).map_err(|e| format!("Import du jour férié {} impossible : {}", f.0, e))?;
+                        stmt.execute(params![f.1, f.2])
+                            .map_err(|e| format!("Import du jour férié {} impossible : {}", f.0, e))?;
                         cles_ferie_locales.insert(cle);
                     }
                 }
@@ -2184,35 +2299,42 @@ impl Database {
                 {
                     let mut stmt = conn
                         .prepare(
-                            "INSERT INTO Conge (Id, PersonnelId, DateDebut, DateFin, Periode) VALUES (?1,?2,?3,?4,?5)",
+                            "INSERT INTO Conge (PersonnelId, DateDebut, DateFin, Periode) VALUES (?1,?2,?3,?4)",
                         )
                         .map_err(|e| e.to_string())?;
                     for c in &conges {
-                        if ids_conge_locaux.contains(&c.0) {
-                            let identique: i64 = conn.query_row(
-                                "SELECT COUNT(*) FROM Conge WHERE Id=?1 AND PersonnelId=?2 AND DateDebut=?3 AND DateFin=?4 AND Periode=?5",
-                                params![c.0, c.1, c.2, c.3, c.4],
-                                |r| r.get(0),
-                            ).map_err(|e| e.to_string())?;
-                            if identique == 0 {
-                                return Err(format!("Conflit sur le congé {} : les deux bases contiennent des informations différentes. Aucune donnée n'a été importée.", c.0));
+                        let pid_cible = match map_id_personnel.get(&c.1).copied() {
+                            Some(id) => id,
+                            None => {
+                                return Err(format!(
+                                    "Le congé {} référence un employé absent de la base source. Import annulé.",
+                                    c.0
+                                ));
                             }
-                            continue;
-                        }
+                        };
 
-                        let cle = (c.1, c.2.clone(), c.3.clone(), c.4.clone());
+                        let cle = (pid_cible, c.2.clone(), c.3.clone(), c.4.clone());
                         if cles_conge_locales.contains(&cle) {
                             continue;
                         }
-                        if !ids_personnel_effectifs.contains(&c.1) {
-                            return Err(format!(
-                                "Le congé {} référence un employé absent de la base source. Import annulé.",
-                                c.0
-                            ));
+
+                        let chevauchement: i64 = conn
+                            .query_row(
+                                "SELECT COUNT(*) FROM Conge
+                                 WHERE PersonnelId = ?1
+                                   AND DateDebut <= ?2
+                                   AND DateFin >= ?3
+                                   AND (Periode = 'jour' OR ?4 = 'jour' OR Periode = ?4)",
+                                params![pid_cible, c.3, c.2, c.4],
+                                |r| r.get(0),
+                            )
+                            .map_err(|e| e.to_string())?;
+                        if chevauchement > 0 {
+                            continue;
                         }
-                        stmt.execute(params![c.0, c.1, c.2, c.3, c.4])
+
+                        stmt.execute(params![pid_cible, c.2, c.3, c.4])
                             .map_err(|e| format!("Import du congé {} impossible : {}", c.0, e))?;
-                        ids_conge_locaux.insert(c.0);
                         cles_conge_locales.insert(cle);
                     }
                 }
@@ -2225,39 +2347,37 @@ impl Database {
                         if cles_param_locales.contains(&p.0) {
                             continue;
                         }
-                        stmt.execute(params![p.0, p.1]).map_err(|e| format!("Import du paramètre {} impossible : {}", p.0, e))?;
+                        stmt.execute(params![p.0, p.1])
+                            .map_err(|e| format!("Import du paramètre {} impossible : {}", p.0, e))?;
                     }
                     conn.execute(
                         "INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('NomEntreprise','Pointage')",
                         [],
                     )
                     .map_err(|e| e.to_string())?;
+                    conn.execute(
+                        "INSERT OR IGNORE INTO Parametre (Cle, Valeur) VALUES ('WhatsappDestinataire','')",
+                        [],
+                    )
+                    .map_err(|e| e.to_string())?;
                 }
 
                 let max_personnel: i64 = conn
-                    .query_row(
-                        "SELECT COALESCE(MAX(Id), 0) FROM Personnel",
-                        [],
-                        |r| r.get(0),
-                    ).map_err(|e| e.to_string())?;
+                    .query_row("SELECT COALESCE(MAX(Id), 0) FROM Personnel", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())?;
                 let max_pointage: i64 = conn
                     .query_row(
                         "SELECT COALESCE(MAX(Id), 0) FROM EnregistrementPointage",
                         [],
                         |r| r.get(0),
-                    ).map_err(|e| e.to_string())?;
+                    )
+                    .map_err(|e| e.to_string())?;
                 let max_ferie: i64 = conn
-                    .query_row(
-                        "SELECT COALESCE(MAX(Id), 0) FROM JourFerie",
-                        [],
-                        |r| r.get(0),
-                    ).map_err(|e| e.to_string())?;
+                    .query_row("SELECT COALESCE(MAX(Id), 0) FROM JourFerie", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())?;
                 let max_conge: i64 = conn
-                    .query_row(
-                        "SELECT COALESCE(MAX(Id), 0) FROM Conge",
-                        [],
-                        |r| r.get(0),
-                    ).map_err(|e| e.to_string())?;
+                    .query_row("SELECT COALESCE(MAX(Id), 0) FROM Conge", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())?;
 
                 for (table, maxid) in [
                     ("Personnel", max_personnel),
@@ -2276,12 +2396,14 @@ impl Database {
                         conn.execute(
                             "UPDATE sqlite_sequence SET seq = MAX(seq, ?1) WHERE name = ?2",
                             params![maxid, table],
-                        ).map_err(|e| e.to_string())?;
+                        )
+                        .map_err(|e| e.to_string())?;
                     } else {
                         conn.execute(
                             "INSERT INTO sqlite_sequence (name, seq) VALUES (?1, ?2)",
                             params![table, maxid],
-                        ).map_err(|e| e.to_string())?;
+                        )
+                        .map_err(|e| e.to_string())?;
                     }
                 }
 
@@ -2316,7 +2438,6 @@ fn jours_dans_mois(annee: i32, mois: u32) -> u32 {
         _ => 30,
     }
 }
-
 
 #[cfg(test)]
 mod tests_notation_horaires {

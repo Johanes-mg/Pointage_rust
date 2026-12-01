@@ -1,9 +1,9 @@
-
 use crate::database::Database;
 use crate::models::Utilisateur;
 use crate::theme;
 use crate::ui::{accueil, bilan, compte, infos, personnel, pointage, Page};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 pub struct MainWindowState {
     pub page: Page,
@@ -16,11 +16,13 @@ pub struct MainWindowState {
     pub infos: infos::InfosState,
     pub notification: String,
     pub notification_ok: bool,
+    pub notification_expire: Option<Instant>,
     messages_precedents: HashMap<&'static str, (String, bool)>,
+    dernier_whatsapp_notif_id: u64,
 }
 
 impl MainWindowState {
-    pub fn new(_db: &Database, utilisateur: &Utilisateur) -> Self {
+    pub fn new(db: &Database, utilisateur: &Utilisateur) -> Self {
         Self {
             page: Page::Accueil,
             page_precedente: None,
@@ -28,25 +30,46 @@ impl MainWindowState {
             personnel: personnel::PersonnelState::new(),
             pointage: pointage::PointageState::new(),
             bilan: bilan::BilanState::new(),
-            compte: compte::CompteState::new(utilisateur),
+            compte: compte::CompteState::new(db, utilisateur),
             infos: infos::InfosState::new(),
             notification: String::new(),
             notification_ok: true,
+            notification_expire: None,
             messages_precedents: HashMap::new(),
+            dernier_whatsapp_notif_id: 0,
         }
     }
 
     fn synchroniser_notifications(&mut self) -> bool {
+        let mut notification_modifiee = false;
+
+        if self.compte.whatsapp_notif_id != self.dernier_whatsapp_notif_id {
+            self.dernier_whatsapp_notif_id = self.compte.whatsapp_notif_id;
+            if !self.compte.message_whatsapp.is_empty() {
+                self.notification = self.compte.message_whatsapp.clone();
+                self.notification_ok = self.compte.message_whatsapp_ok;
+                if self.compte.message_whatsapp_ok {
+                    self.notification_expire = Some(Instant::now() + Duration::from_secs(1));
+                } else {
+                    self.notification_expire = None;
+                }
+                notification_modifiee = true;
+            }
+        }
+
         let messages = [
             ("accueil", self.accueil.message.clone(), self.accueil.message_ok),
             ("personnel", self.personnel.message.clone(), self.personnel.message_ok),
-            ("pointage", self.pointage.message_action.clone(), self.pointage.message_action_ok),
+            (
+                "pointage",
+                self.pointage.message_action.clone(),
+                self.pointage.message_action_ok,
+            ),
             ("profil", self.compte.message_profil.clone(), self.compte.message_profil_ok),
             ("mot_de_passe", self.compte.message_mdp.clone(), self.compte.message_mdp_ok),
             ("base", self.compte.message_bdd.clone(), self.compte.message_bdd_ok),
         ];
 
-        let mut notification_modifiee = false;
         for (cle, texte, ok) in messages {
             let nouvelle_valeur = (texte.clone(), ok);
             let precedente = self.messages_precedents.get(cle);
@@ -55,6 +78,7 @@ impl MainWindowState {
                 if !texte.is_empty() && !notification_modifiee {
                     self.notification = texte;
                     self.notification_ok = ok;
+                    self.notification_expire = None;
                     notification_modifiee = true;
                 }
             }
@@ -105,9 +129,18 @@ pub enum MainAction {
 pub fn afficher(
     ctx: &egui::Context,
     db: &Database,
-    utilisateur: &Utilisateur,
+    utilisateur: &mut Utilisateur,
     state: &mut MainWindowState,
 ) -> MainAction {
+    if let Some(expire) = state.notification_expire {
+        if Instant::now() >= expire {
+            state.notification.clear();
+            state.notification_expire = None;
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
     let mut action = MainAction::Aucune;
     let largeur = ctx.available_rect().width();
     let compact = largeur < 860.0;
@@ -193,6 +226,7 @@ pub fn afficher(
                         theme::message_inline(ui, &state.notification, state.notification_ok);
                         if ui.small_button("×").on_hover_text("Fermer le message").clicked() {
                             state.notification.clear();
+                            state.notification_expire = None;
                         }
                     });
                     ui.add_space(10.0);
@@ -209,7 +243,11 @@ pub fn afficher(
                             Page::Pointage => pointage::afficher(ui, db, &mut state.pointage),
                             Page::Bilan => {}
                             Page::Compte => {
-                                compte::afficher(ui, db, utilisateur, &mut state.compte)
+                                compte::afficher(ui, db, utilisateur, &mut state.compte);
+                                if let Some(nouveau_nom) = state.compte.nom_complet_mis_a_jour.take()
+                                {
+                                    utilisateur.nom_complet = nouveau_nom;
+                                }
                             }
                             Page::Infos => infos::afficher(ui, &mut state.infos),
                         });
@@ -278,4 +316,3 @@ fn bouton_nav_image(
     }
     resp.clicked()
 }
-

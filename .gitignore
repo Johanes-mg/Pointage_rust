@@ -14,7 +14,7 @@ Cargo.lock
 *.db.backup_*
 
 # --- Fichiers de dump / code source concaténé ---
-code_source.txt
+code_source*
 
 # --- Fichiers système / IDE ---
 .vscode/
@@ -29,3 +29,5 @@ desktop.ini
 
 # --- InnoSetup ---
 installer.iss
+
+codesource_*.txt

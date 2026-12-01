@@ -53,7 +53,7 @@ impl eframe::App for App {
                 LoginAction::Aucune => {}
             },
             AppState::Connecte(mw) => {
-                if let Some(u) = &self.utilisateur {
+                if let Some(u) = &mut self.utilisateur {
                     match ui::main_window::afficher(ctx, &self.db, u, mw) {
                         ui::main_window::MainAction::Deconnexion => {
                             self.db.fermer_session();

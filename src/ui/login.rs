@@ -2,7 +2,7 @@ use crate::database::Database;
 use crate::models::Utilisateur;
 use crate::theme;
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct LoginState {
     pub nom_complet: String,
@@ -16,6 +16,7 @@ pub struct LoginState {
     pub afficher_confirm: bool,
     pub premier_affichage: bool,
     pub authentification_en_cours: bool,
+    pub debut_auth: Option<Instant>,
     pub resultat_authentification: Option<Receiver<Result<Option<Utilisateur>, String>>>,
 }
 
@@ -41,6 +42,7 @@ impl LoginState {
             afficher_confirm: false,
             premier_affichage: true,
             authentification_en_cours: false,
+            debut_auth: None,
             resultat_authentification: None,
         }
     }
@@ -63,29 +65,33 @@ pub fn afficher(ctx: &egui::Context, db: &Database, state: &mut LoginState) -> L
             Ok(Ok(Some(utilisateur))) => {
                 state.resultat_authentification = None;
                 state.authentification_en_cours = false;
+                state.debut_auth = None;
                 state.message.clear();
                 action = LoginAction::Connecte(utilisateur);
             }
             Ok(Ok(None)) => {
                 state.resultat_authentification = None;
                 state.authentification_en_cours = false;
+                state.debut_auth = None;
                 state.message = "Nom d'utilisateur ou mot de passe incorrect.".into();
                 state.message_ok = false;
             }
             Ok(Err(e)) => {
                 state.resultat_authentification = None;
                 state.authentification_en_cours = false;
+                state.debut_auth = None;
                 state.message = format!("Erreur de connexion : {}", e);
                 state.message_ok = false;
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 state.resultat_authentification = None;
                 state.authentification_en_cours = false;
+                state.debut_auth = None;
                 state.message = "La vérification de connexion a été interrompue.".into();
                 state.message_ok = false;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint_after(Duration::from_millis(60));
+                ctx.request_repaint_after(Duration::from_millis(250));
             }
         }
     }
@@ -341,16 +347,23 @@ fn formulaire(
     }
 
     if state.authentification_en_cours {
+        let etape = state
+            .debut_auth
+            .map(|t| (t.elapsed().as_millis() / 350) % 3)
+            .unwrap_or(0);
+        let texte = match etape {
+            0 => "Vérification.",
+            1 => "Vérification..",
+            _ => "Vérification...",
+        };
         ui.label(
-            egui::RichText::new("Vérification des identifiants en cours…")
+            egui::RichText::new(texte)
                 .size(12.0)
                 .color(theme::ACCENT)
                 .strong(),
         );
         ui.add_space(8.0);
-    }
-
-    if !state.message.is_empty() {
+    } else if !state.message.is_empty() {
         let couleur = if state.message_ok {
             theme::SUCCES
         } else {
@@ -546,8 +559,7 @@ fn valider(db: &Database, state: &mut LoginState) -> LoginAction {
             state.mot_de_passe.clone(),
         ));
         state.authentification_en_cours = true;
-        state.message = "Vérification des identifiants…".into();
-        state.message_ok = true;
+        state.debut_auth = Some(Instant::now());
         LoginAction::Aucune
     }
 }

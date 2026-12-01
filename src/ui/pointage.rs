@@ -16,10 +16,14 @@ pub struct PointageEnCours {
     pub aprem_arr: Option<NaiveTime>,
     pub aprem_sort: Option<NaiveTime>,
     pub observation: String,
-    pub matin_arr_saisie: String,
-    pub matin_sort_saisie: String,
-    pub aprem_arr_saisie: String,
-    pub aprem_sort_saisie: String,
+    pub matin_arr_h: String,
+    pub matin_arr_m: String,
+    pub matin_sort_h: String,
+    pub matin_sort_m: String,
+    pub aprem_arr_h: String,
+    pub aprem_arr_m: String,
+    pub aprem_sort_h: String,
+    pub aprem_sort_m: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -149,13 +153,6 @@ impl PointageState {
 }
 
 pub fn afficher(ui: &mut egui::Ui, db: &Database, state: &mut PointageState) {
-    ui.label(
-        egui::RichText::new("Pointage")
-            .size(22.0)
-            .color(theme::PRIMAIRE)
-            .strong(),
-    );
-    ui.add_space(16.0);
 
     let dispo = ui.available_width();
     let hauteur_totale = ui.available_height().max(500.0);
@@ -600,10 +597,14 @@ fn charger_pointages_jour(db: &Database, state: &mut PointageState) {
                     aprem_arr: e.apres_midi_arrivee,
                     aprem_sort: e.apres_midi_sortie,
                     observation: e.observation.clone().unwrap_or_default(),
-                    matin_arr_saisie: e.matin_arrivee.map(|t| t.format("%H:%M").to_string()).unwrap_or_default(),
-                    matin_sort_saisie: e.matin_sortie.map(|t| t.format("%H:%M").to_string()).unwrap_or_default(),
-                    aprem_arr_saisie: e.apres_midi_arrivee.map(|t| t.format("%H:%M").to_string()).unwrap_or_default(),
-                    aprem_sort_saisie: e.apres_midi_sortie.map(|t| t.format("%H:%M").to_string()).unwrap_or_default(),
+                    matin_arr_h: e.matin_arrivee.map(|t| t.format("%H").to_string()).unwrap_or_default(),
+                    matin_arr_m: e.matin_arrivee.map(|t| t.format("%M").to_string()).unwrap_or_default(),
+                    matin_sort_h: e.matin_sortie.map(|t| t.format("%H").to_string()).unwrap_or_default(),
+                    matin_sort_m: e.matin_sortie.map(|t| t.format("%M").to_string()).unwrap_or_default(),
+                    aprem_arr_h: e.apres_midi_arrivee.map(|t| t.format("%H").to_string()).unwrap_or_default(),
+                    aprem_arr_m: e.apres_midi_arrivee.map(|t| t.format("%M").to_string()).unwrap_or_default(),
+                    aprem_sort_h: e.apres_midi_sortie.map(|t| t.format("%H").to_string()).unwrap_or_default(),
+                    aprem_sort_m: e.apres_midi_sortie.map(|t| t.format("%M").to_string()).unwrap_or_default(),
                 };
                 state.brouillons.insert(p.id, pointage.clone());
                 state.pointages_sauvegardes.insert(p.id, pointage);
@@ -805,7 +806,10 @@ fn calendrier_gauche(ui: &mut egui::Ui, db: &Database, state: &mut PointageState
 
                     let est_ferie = feries
                         .get(&jour)
-                        .map(|v| v.iter().any(|p| p == "jour"))
+                        .map(|v| {
+                            v.iter().any(|p| p == "jour")
+                                || (v.iter().any(|p| p == "matin") && v.iter().any(|p| p == "aprem"))
+                        })
                         .unwrap_or(false);
                     let est_ferie_matin = feries
                         .get(&jour)
@@ -876,6 +880,7 @@ fn calendrier_gauche(ui: &mut egui::Ui, db: &Database, state: &mut PointageState
             state.cache_ferie_date = None;
             state.rafraichir = true;
             state.filtre_jour = FiltreJour::Tous;
+            state.message_action.clear();
         }
 
         ui.add_space(12.0);
@@ -1358,8 +1363,10 @@ fn employes_droite(
                                         &mut b.coche_matin,
                                         &mut b.matin_arr,
                                         &mut b.matin_sort,
-                                        &mut b.matin_arr_saisie,
-                                        &mut b.matin_sort_saisie,
+                                        &mut b.matin_arr_h,
+                                        &mut b.matin_arr_m,
+                                        &mut b.matin_sort_h,
+                                        &mut b.matin_sort_m,
                                         8,
                                         12,
                                         matin_bloque,
@@ -1372,8 +1379,10 @@ fn employes_droite(
                                         &mut b.coche_aprem,
                                         &mut b.aprem_arr,
                                         &mut b.aprem_sort,
-                                        &mut b.aprem_arr_saisie,
-                                        &mut b.aprem_sort_saisie,
+                                        &mut b.aprem_arr_h,
+                                        &mut b.aprem_arr_m,
+                                        &mut b.aprem_sort_h,
+                                        &mut b.aprem_sort_m,
                                         14,
                                         16,
                                         aprem_bloque,
@@ -1388,8 +1397,10 @@ fn employes_droite(
                                     &mut b.coche_matin,
                                     &mut b.matin_arr,
                                     &mut b.matin_sort,
-                                    &mut b.matin_arr_saisie,
-                                    &mut b.matin_sort_saisie,
+                                    &mut b.matin_arr_h,
+                                    &mut b.matin_arr_m,
+                                    &mut b.matin_sort_h,
+                                    &mut b.matin_sort_m,
                                     8,
                                     12,
                                     matin_bloque,
@@ -1403,8 +1414,10 @@ fn employes_droite(
                                     &mut b.coche_aprem,
                                     &mut b.aprem_arr,
                                     &mut b.aprem_sort,
-                                    &mut b.aprem_arr_saisie,
-                                    &mut b.aprem_sort_saisie,
+                                    &mut b.aprem_arr_h,
+                                    &mut b.aprem_arr_m,
+                                    &mut b.aprem_sort_h,
+                                    &mut b.aprem_sort_m,
                                     14,
                                     16,
                                     aprem_bloque,
@@ -1514,13 +1527,13 @@ fn employes_droite(
             }
         } else if let Some(b) = state.brouillons.get(&id).cloned() {
             let heures = (
-                parser_heure_saisie(&b.matin_arr_saisie),
-                parser_heure_saisie(&b.matin_sort_saisie),
-                parser_heure_saisie(&b.aprem_arr_saisie),
-                parser_heure_saisie(&b.aprem_sort_saisie),
+                parser_heure_double(&b.matin_arr_h, &b.matin_arr_m),
+                parser_heure_double(&b.matin_sort_h, &b.matin_sort_m),
+                parser_heure_double(&b.aprem_arr_h, &b.aprem_arr_m),
+                parser_heure_double(&b.aprem_sort_h, &b.aprem_sort_m),
             );
             if heures.0.is_err() || heures.1.is_err() || heures.2.is_err() || heures.3.is_err() {
-                state.message_action = "Heure invalide : utilisez le format HH:MM (ex. 07:00).".into();
+                state.message_action = "Heure invalide : heures entre 00 et 23, minutes entre 00 et 59.".into();
                 state.message_action_ok = false;
             } else {
             let (heure_matin_arr, heure_matin_sort, heure_aprem_arr, heure_aprem_sort) = (
@@ -1660,24 +1673,121 @@ fn bouton_filtre(
     ui.add(bouton).clicked()
 }
 
-fn parser_heure_saisie(valeur: &str) -> Result<Option<NaiveTime>, ()> {
-    let valeur = valeur.trim().to_lowercase().replace('h', ":");
-    if valeur.is_empty() {
-        return Ok(None);
+fn nettoyer_deux_chiffres(valeur: &mut String) {
+    let propre: String = valeur.chars().filter(|c| c.is_ascii_digit()).take(2).collect();
+    if *valeur != propre {
+        *valeur = propre;
     }
-
-    let compact = valeur.trim_end_matches(':');
-    if !compact.contains(':') && compact.chars().all(|c| c.is_ascii_digit()) {
-        let heure = compact.parse::<u32>().map_err(|_| ())?;
-        return NaiveTime::from_hms_opt(heure, 0, 0).map(Some).ok_or(());
-    }
-
-    NaiveTime::parse_from_str(&valeur, "%H:%M")
-        .or_else(|_| NaiveTime::parse_from_str(&valeur, "%H:%M:%S"))
-        .map(Some)
-        .map_err(|_| ())
 }
 
+fn parser_heure_double(heures_str: &str, minutes_str: &str) -> Result<Option<NaiveTime>, ()> {
+    let h_trim = heures_str.trim();
+    let m_trim = minutes_str.trim();
+    if h_trim.is_empty() && m_trim.is_empty() {
+        return Ok(None);
+    }
+    if h_trim.is_empty() {
+        return Err(());
+    }
+    let heure = h_trim.parse::<u32>().map_err(|_| ())?;
+    let minute = if m_trim.is_empty() {
+        0
+    } else {
+        m_trim.parse::<u32>().map_err(|_| ())?
+    };
+    NaiveTime::from_hms_opt(heure, minute, 0)
+        .map(Some)
+        .ok_or(())
+}
+
+fn champ_heure_double(
+    ui: &mut egui::Ui,
+    id_prefix: &str,
+    heures_str: &mut String,
+    minutes_str: &mut String,
+    valeur: &mut Option<NaiveTime>,
+    coche: &mut bool,
+    h_defaut: u32,
+) {
+    let id_h = egui::Id::new(format!("{}_h", id_prefix));
+    let id_m = egui::Id::new(format!("{}_m", id_prefix));
+    let hint_h = format!("{:02}", h_defaut);
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+
+        let r_h = ui.add(
+            egui::TextEdit::singleline(heures_str)
+                .id(id_h)
+                .desired_width(28.0)
+                .hint_text(hint_h)
+                .horizontal_align(egui::Align::Center)
+                .margin(egui::vec2(3.0, 4.0)),
+        );
+
+        ui.label(
+            egui::RichText::new(":")
+                .size(13.0)
+                .color(theme::TEXTE_SECONDAIRE)
+                .strong(),
+        );
+
+        let r_m = ui.add(
+            egui::TextEdit::singleline(minutes_str)
+                .id(id_m)
+                .desired_width(28.0)
+                .hint_text("00")
+                .horizontal_align(egui::Align::Center)
+                .margin(egui::vec2(3.0, 4.0)),
+        );
+
+        if r_h.changed() {
+            nettoyer_deux_chiffres(heures_str);
+            if heures_str.len() == 2 {
+                ui.memory_mut(|m| m.request_focus(id_m));
+            }
+            match parser_heure_double(heures_str, minutes_str) {
+                Ok(Some(t)) => {
+                    *valeur = Some(t);
+                    *coche = true;
+                }
+                Ok(None) => *valeur = None,
+                Err(()) => {}
+            }
+        }
+
+        if r_m.changed() {
+            nettoyer_deux_chiffres(minutes_str);
+            match parser_heure_double(heures_str, minutes_str) {
+                Ok(Some(t)) => {
+                    *valeur = Some(t);
+                    *coche = true;
+                }
+                Ok(None) => *valeur = None,
+                Err(()) => {}
+            }
+        }
+
+        if r_h.lost_focus() || r_m.lost_focus() {
+            match parser_heure_double(heures_str, minutes_str) {
+                Ok(Some(t)) => {
+                    *valeur = Some(t);
+                    *heures_str = t.format("%H").to_string();
+                    *minutes_str = t.format("%M").to_string();
+                    *coche = true;
+                }
+                Ok(None) => {
+                    *valeur = None;
+                    heures_str.clear();
+                    minutes_str.clear();
+                }
+                Err(()) => {}
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
 fn bloc_plage(
     ui: &mut egui::Ui,
     id_unique: &str,
@@ -1685,8 +1795,10 @@ fn bloc_plage(
     coche: &mut bool,
     arrivee: &mut Option<NaiveTime>,
     sortie: &mut Option<NaiveTime>,
-    arrivee_saisie: &mut String,
-    sortie_saisie: &mut String,
+    arrivee_h: &mut String,
+    arrivee_m: &mut String,
+    sortie_h: &mut String,
+    sortie_m: &mut String,
     h_defaut_arr: u32,
     h_defaut_sort: u32,
     bloque: bool,
@@ -1766,11 +1878,13 @@ fn bloc_plage(
                 if coche_apres && !coche_avant {
                     if arrivee.is_none() {
                         *arrivee = NaiveTime::from_hms_opt(h_defaut_arr, 0, 0);
-                        *arrivee_saisie = format!("{:02}:00", h_defaut_arr);
+                        *arrivee_h = format!("{:02}", h_defaut_arr);
+                        *arrivee_m = "00".to_string();
                     }
                     if sortie.is_none() {
                         *sortie = NaiveTime::from_hms_opt(h_defaut_sort, 0, 0);
-                        *sortie_saisie = format!("{:02}:00", h_defaut_sort);
+                        *sortie_h = format!("{:02}", h_defaut_sort);
+                        *sortie_m = "00".to_string();
                     }
                 }
 
@@ -1784,22 +1898,15 @@ fn bloc_plage(
                             .strong(),
                     );
                     ui.add_space(4.0);
-                    let r_arr = ui.add(
-                        egui::TextEdit::singleline(arrivee_saisie)
-                            .desired_width(62.0)
-                            .hint_text("HH:MM")
-                            .margin(egui::vec2(5.0, 4.0)),
+                    champ_heure_double(
+                        ui,
+                        &format!("{}_arr", id_unique),
+                        arrivee_h,
+                        arrivee_m,
+                        arrivee,
+                        coche,
+                        h_defaut_arr,
                     );
-                    if r_arr.changed() {
-                        match parser_heure_saisie(arrivee_saisie) {
-                            Ok(Some(t)) => {
-                                *arrivee = Some(t);
-                                *coche = true;
-                            }
-                            Ok(None) => *arrivee = None,
-                            Err(()) => {}
-                        }
-                    }
 
                     ui.add_space(10.0);
                     ui.label(
@@ -1809,24 +1916,16 @@ fn bloc_plage(
                             .strong(),
                     );
                     ui.add_space(4.0);
-                    let r_sort = ui.add(
-                        egui::TextEdit::singleline(sortie_saisie)
-                            .desired_width(62.0)
-                            .hint_text("HH:MM")
-                            .margin(egui::vec2(5.0, 4.0)),
+                    champ_heure_double(
+                        ui,
+                        &format!("{}_sort", id_unique),
+                        sortie_h,
+                        sortie_m,
+                        sortie,
+                        coche,
+                        h_defaut_sort,
                     );
-                    if r_sort.changed() {
-                        match parser_heure_saisie(sortie_saisie) {
-                            Ok(Some(t)) => {
-                                *sortie = Some(t);
-                                *coche = true;
-                            }
-                            Ok(None) => *sortie = None,
-                            Err(()) => {}
-                        }
-                    }
                 });
-
             });
     });
 }
